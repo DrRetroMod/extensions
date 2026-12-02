@@ -217,8 +217,8 @@ static void test_flush_rules(void)
     uint32_t count = token_count;
     assert(!mhod(untagged, 22, various, 7) && token_count == count &&
            !fields_token(untagged));
-    /* The table is exact: 4 rows of 20 bytes, the import chunk gone. */
-    assert(live_blocks == 1 && live_bytes == 4 * 20);
+    /* The table is exact: four token triples and five slots for ids 2 through 6. */
+    assert(live_blocks == 1 && live_bytes == 4 * 12 + 5 * 2);
     fields_destroy(track_data);
     assert(!live_blocks && invalidated == 1 && !fields_imported());
     /* Destroying another TrackData's storage does nothing to the next table. */
@@ -262,6 +262,29 @@ static void test_sort_and_lookup(void)
            !fields_token(record(62, 0, 0, 0)));
     fields_destroy(track_data);
     assert(!live_blocks);
+}
+
+static void test_dense_ids(void)
+{
+    begin();
+    const uint32_t first = UINT32_MAX - 2;
+    assert(!mhod(record(0, 0, UINT32_MAX, 7), 22, various, 7));
+    assert(!mhod(record(1, 0, first, 7), 23, sort_x, 1));
+    fields_import_end(0);
+    assert(fields_token(records[0]) && fields_sort_token(records[1], 0));
+    assert(!fields_token(record(2, 0, first + 1, 7)) &&
+           !fields_token(record(3, 0, 0, 7)) &&
+           !fields_token(record(4, 0, UINT32_MAX, 8)));
+    assert(live_bytes == 2 * 12 + 3 * 2);
+    fields_destroy(track_data);
+
+    begin();
+    assert(!mhod(record(0, 0, 5, 0), 22, various, 7));
+    assert(!mhod(record(1, 0, 5, 0), 22, various, 7));
+    fields_import_end(0);
+    assert(live_blocks == 1 && live_bytes == 2 * sizeof(struct row));
+    assert(fields_token(records[0]) == fields_token(records[1]));
+    fields_destroy(track_data);
 }
 
 static void test_failures(void)
@@ -322,6 +345,7 @@ int main(void)
 {
     test_flush_rules();
     test_sort_and_lookup();
+    test_dense_ids();
     test_failures();
     assert(!live_blocks);
     return 0;

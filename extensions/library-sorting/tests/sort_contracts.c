@@ -20,7 +20,7 @@ static int deny_artist_cache;
 void *rv_alloc(rv_extension_handle s, uint32_t bytes)
 {
     (void)s;
-    if (deny_artist_cache && bytes == 6 * sizeof(struct artist_name))
+    if (deny_artist_cache && bytes == 6 * sizeof(struct name_view))
         return NULL;
     void *block = calloc(1, bytes);
     assert(block);
@@ -48,8 +48,9 @@ rv_extension_handle self;
 /* A browser of six rows over a list of eight songs. */
 #define SONGS 8
 static _Alignas(16) uint8_t browser[MediaBrowser_track_data + 8];
-static _Alignas(16) uint8_t track_data[TrackData_artist_cache + 8];
-static _Alignas(16) uint8_t list[MediaList_root + 8];
+static _Alignas(16) uint8_t track_data[TrackData_album_cache + 8];
+static _Alignas(16)
+    uint8_t list[MediaList_order_index + (MediaOrderMode_Album + 1) * sizeof(void *)];
 static _Alignas(16) uint8_t root[MediaEntry_groups + 8];
 static _Alignas(16) uint8_t entries[SONGS][(MediaEntry_song_record + 8 + 15) & ~15];
 static _Alignas(16)
@@ -95,26 +96,23 @@ int MediaBrowser_EvaluateEntryFilters(void *b, struct MediaEntry *entry,
     return !(rejected >> (((uint8_t *)entry - entries[0]) / sizeof entries[0]) & 1);
 }
 
-int MediaBrowser_ReadAlbumName(void *b, int index, uint16_t *counted)
-{
-    assert(b == browser && index >= 0 && index < 6);
-    const uint16_t *name = albums[rows[index].token];
-    counted[0] = 0;
-    while (name[counted[0]]) {
-        counted[counted[0] + 1] = name[counted[0]];
-        counted[0]++;
-    }
-    return 0;
-}
-
 int StringCache_GetTokenView(void *cache, uint32_t token, void **data, uint32_t *bytes)
 {
-    assert(cache == track_data + TrackData_artist_cache && pins);
-    if (token >= sizeof artists / sizeof *artists)
-        return -1;
-    *data = (void *)artists[token];
+    assert(pins);
+    const uint16_t *name;
+    if (cache == track_data + TrackData_album_cache) {
+        if (token >= sizeof albums / sizeof *albums)
+            return -1;
+        name = albums[token];
+    } else {
+        assert(cache == track_data + TrackData_artist_cache);
+        if (token >= sizeof artists / sizeof *artists)
+            return -1;
+        name = artists[token];
+    }
+    *data = (void *)name;
     *bytes = 0;
-    while (artists[token][*bytes / 2])
+    while (name[*bytes / 2])
         *bytes += 2;
     return 0;
 }
@@ -241,6 +239,13 @@ int main(void)
         sort_as[i] = artists[songs[i].artist];
     }
 
+    static _Alignas(16) uint8_t order[MediaOrder_entries + SONGS * sizeof(void *)];
+    RV_FIELD(list, MediaList_order_index + MediaOrderMode_Album * sizeof(void *),
+             void *) = order;
+    RV_FIELD(order, MediaOrder_capacity, uint32_t) = SONGS;
+    RV_FIELD(order, MediaOrder_count, uint32_t) = SONGS;
+    for (unsigned i = 0; i < SONGS; i++)
+        RV_FIELD(order, MediaOrder_entries + i * sizeof(void *), void *) = entries[i];
     /* Name keeps Apple's order and labels. */
     set_rows();
     sort_albums(browser, ORDER_STOCK);

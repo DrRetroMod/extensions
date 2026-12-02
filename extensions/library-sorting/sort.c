@@ -29,7 +29,7 @@ _Static_assert(sizeof(struct album) == AlbumGroup_bytes, "AlbumGroup layout");
 #define ALBUM_ONLY_FLAGS                                                               \
     (AlbumGroupFlags_Compilation | AlbumGroupFlags_PlaceholderAlbum)
 
-struct artist_name {
+struct name_view {
     const uint16_t *text;
     uint32_t units;
 };
@@ -38,12 +38,12 @@ struct sorting {
     void *browser, *track_data;
     struct album *rows;
     const void **records; /* per row, a song of it, NULL before the pass finds one */
-    struct artist_name *artist_names; /* valid while the string caches are held */
-    uint16_t *years;      /* per row, 0 for none */
-    uint32_t *added;      /* per row, newest date added in Last Added, 0 for none */
+    struct name_view *artist_names,
+        *album_names; /* valid while the string caches are held */
+    uint16_t *years;  /* per row, 0 for none */
+    uint32_t *added;  /* per row, newest date added in Last Added, 0 for none */
     const struct album_artists_service *albums;
     enum order order;
-    uint16_t left[256], right[256]; /* counted album names */
 };
 
 /* The labels of the sorted browsers, one per registry slot: per row the
@@ -146,8 +146,8 @@ static uint32_t row_of(const struct sorting *s, const uint32_t *index, uint32_t 
 {
     uint32_t album = RV_FIELD(record, MediaRecord_album, uint32_t);
     int album_only = song_album_only(record);
-    uint32_t want = s->albums ? s->albums->album_key(record)
-                              : RV_FIELD(record, MediaRecord_artist, uint32_t);
+    uint32_t want = 0;
+    int have_artist = 0;
     uint32_t first = 0;
     for (uint32_t slot = slot_of(album, slots); index[slot];
          slot = (slot + 1) & (slots - 1)) {
@@ -155,10 +155,22 @@ static uint32_t row_of(const struct sorting *s, const uint32_t *index, uint32_t 
         if (candidate->token != album ||
             ((candidate->flags & ALBUM_ONLY_FLAGS) != 0) != album_only)
             continue;
-        if (album_only || candidate->artist == want)
+        if (album_only)
             return index[slot];
-        if (!first)
+        if (!first) {
             first = index[slot];
+            continue;
+        }
+        /* Only duplicate album names need a track's Album Artist lookup. */
+        if (!have_artist) {
+            want = s->albums ? s->albums->album_key(record)
+                             : RV_FIELD(record, MediaRecord_artist, uint32_t);
+            if (s->rows[first - 1].artist == want)
+                return first;
+            have_artist = 1;
+        }
+        if (candidate->artist == want)
+            return index[slot];
     }
     return first;
 }
@@ -200,9 +212,22 @@ static int collect(struct sorting *s, uint32_t count)
             slot = (slot + 1) & (slots - 1);
         index[slot] = row + 1;
     }
+    /* The native lookup builds the album order lazily. Its synchronous
+     * readers can then walk the same validated vector directly. */
+    struct MediaEntry *first =
+        tracks ? MediaList_GetEntryByOrderIndex(list, MediaOrderMode_Album, 0, 0)
+               : NULL;
+    uint8_t *order = RV_FIELD(
+        list, MediaList_order_index + MediaOrderMode_Album * sizeof(void *), uint8_t *);
+    struct MediaEntry **entries = NULL;
+    if (order && first && RV_FIELD(order, MediaOrder_count, uint32_t) == tracks &&
+        RV_FIELD(order, MediaOrder_capacity, uint32_t) >= tracks &&
+        RV_FIELD(order, MediaOrder_entries, struct MediaEntry *) == first)
+        entries = (struct MediaEntry **)(order + MediaOrder_entries);
     for (uint32_t i = 0; i < tracks; i++) {
         struct MediaEntry *entry =
-            MediaList_GetEntryByOrderIndex(list, MediaOrderMode_Album, 0, i);
+            entries ? entries[i]
+                    : MediaList_GetEntryByOrderIndex(list, MediaOrderMode_Album, 0, i);
         const void *record =
             entry ? RV_FIELD(entry, MediaEntry_song_record, const void *) : NULL;
         if (!record ||
@@ -211,11 +236,13 @@ static int collect(struct sorting *s, uint32_t count)
         uint32_t row = row_of(s, index, slots, record);
         if (!row--)
             continue;
-        uint16_t year = RV_FIELD(record, MediaRecord_year, uint16_t);
         if (!s->records[row])
             s->records[row] = record;
-        if (year && (!s->years[row] || year < s->years[row]))
-            s->years[row] = year;
+        if (s->years) {
+            uint16_t year = RV_FIELD(record, MediaRecord_year, uint16_t);
+            if (year && (!s->years[row] || year < s->years[row]))
+                s->years[row] = year;
+        }
         if (s->added) {
             uint32_t added = RV_FIELD(record, MediaRecord_date_added, uint32_t);
             if (added > s->added[row])
@@ -226,12 +253,33 @@ static int collect(struct sorting *s, uint32_t count)
     return 1;
 }
 
+/* ReadAlbumName copies at most 255 UTF-16 units. The cache stays pinned
+ * for this sort, so comparison and jump labels can borrow the same prefix. */
+static struct name_view read_album_name(const struct sorting *s, uint32_t row)
+{
+    static const uint16_t empty;
+    void *text = NULL;
+    uint32_t bytes = 0;
+    uint32_t token = s->rows[row].token;
+    if (!token ||
+        StringCache_GetTokenView((uint8_t *)s->track_data + TrackData_album_cache,
+                                 token, &text, &bytes))
+        return (struct name_view){&empty, 0};
+    uint32_t units = bytes / 2;
+    return (struct name_view){text, units > 255 ? 255 : units};
+}
+
+static struct name_view album_name(const struct sorting *s, uint32_t row)
+{
+    return s->album_names ? s->album_names[row] : read_album_name(s, row);
+}
+
 static int compare_names(struct sorting *s, uint32_t a, uint32_t b)
 {
-    MediaBrowser_ReadAlbumName(s->browser, (int)a, s->left);
-    MediaBrowser_ReadAlbumName(s->browser, (int)b, s->right);
-    return SongText_CompareUtf16(NULL, s->left + 1, s->left[0], s->right + 1,
-                                 s->right[0]);
+    if (s->rows[a].token == s->rows[b].token)
+        return 0;
+    struct name_view left = album_name(s, a), right = album_name(s, b);
+    return SongText_CompareUtf16(NULL, left.text, left.units, right.text, right.units);
 }
 
 static int compare_artists(struct sorting *s, uint32_t a, uint32_t b)
@@ -239,6 +287,8 @@ static int compare_artists(struct sorting *s, uint32_t a, uint32_t b)
     const uint16_t *left, *right;
     uint32_t left_units = artist_text(s, a, &left);
     uint32_t right_units = artist_text(s, b, &right);
+    if (left == right && left_units == right_units)
+        return 0;
     /* A row without an artist goes last. */
     if (!left_units || !right_units)
         return (left_units == 0) - (right_units == 0);
@@ -287,31 +337,29 @@ static int compare(struct sorting *s, uint32_t a, uint32_t b)
     return result ? result : (a > b) - (a < b);
 }
 
-static void sift(struct sorting *s, uint32_t *order, uint32_t root, uint32_t count)
+/* Apple supplies rows in library order. Already ordered halves need a
+ * single boundary comparison. Only the left half needs scratch space. */
+static void merge_sort(struct sorting *s, uint32_t *order, uint32_t count,
+                       uint32_t *scratch)
 {
-    while (root < count / 2) {
-        uint32_t child = root * 2 + 1;
-        if (child + 1 < count && compare(s, order[child], order[child + 1]) < 0)
-            child++;
-        if (compare(s, order[root], order[child]) >= 0)
-            break;
-        uint32_t swap = order[root];
-        order[root] = order[child];
-        order[child] = swap;
-        root = child;
+    if (count < 2)
+        return;
+    uint32_t middle = count / 2;
+    merge_sort(s, order, middle, scratch);
+    merge_sort(s, order + middle, count - middle, scratch);
+    if (compare(s, order[middle - 1], order[middle]) <= 0)
+        return;
+    for (uint32_t i = 0; i < middle; i++)
+        scratch[i] = order[i];
+    uint32_t left = 0, right = middle, dest = 0;
+    while (left < middle && right < count) {
+        if (compare(s, scratch[left], order[right]) <= 0)
+            order[dest++] = scratch[left++];
+        else
+            order[dest++] = order[right++];
     }
-}
-
-static void sort_rows(struct sorting *s, uint32_t *order, uint32_t count)
-{
-    for (uint32_t i = count / 2; i; i--)
-        sift(s, order, i - 1, count);
-    for (uint32_t i = count; i > 1; i--) {
-        uint32_t swap = order[0];
-        order[0] = order[i - 1];
-        order[i - 1] = swap;
-        sift(s, order, 0, i - 1);
-    }
+    while (left < middle)
+        order[dest++] = scratch[left++];
 }
 
 /* MediaRecord_date_added counts seconds since 1904 in UTC; every fourth
@@ -337,11 +385,12 @@ static uint16_t jump_key(struct sorting *s, uint32_t row)
         return sort_added_year(s->added[row]);
     if (s->order != ORDER_ARTIST && s->order != ORDER_ALBUM)
         return s->years[row];
-    const uint16_t *text = s->left + 1;
+    const uint16_t *text;
     uint32_t units;
     if (s->order == ORDER_ALBUM) {
-        MediaBrowser_ReadAlbumName(s->browser, (int)row, s->left);
-        units = s->left[0];
+        struct name_view name = album_name(s, row);
+        text = name.text;
+        units = name.units;
     } else {
         units = artist_text(s, row, &text);
     }
@@ -382,11 +431,12 @@ void sort_albums(void *browser, enum order order)
         return;
     struct sorting *s = zalloc(sizeof *s);
     const void **records = zalloc(count * sizeof *records);
-    uint16_t *years = zalloc(count * sizeof *years);
+    int by_year = order == ORDER_YEAR || order == ORDER_YEAR_NEWEST;
+    uint16_t *years = by_year ? zalloc(count * sizeof *years) : NULL;
     uint32_t *added = order == ORDER_ADDED ? zalloc(count * sizeof *added) : NULL;
     uint32_t *permutation = NULL;
     uint16_t *keys = NULL;
-    if (!s || !records || !years || (order == ORDER_ADDED && !added))
+    if (!s || !records || (by_year && !years) || (order == ORDER_ADDED && !added))
         goto done;
     s->browser = browser;
     s->track_data = track_data;
@@ -409,11 +459,18 @@ void sort_albums(void *browser, enum order order)
             s->artist_names = zalloc(count * sizeof *s->artist_names);
             if (s->artist_names)
                 for (uint32_t i = 0; i < count; i++) {
-                    struct artist_name *name = &s->artist_names[i];
+                    struct name_view *name = &s->artist_names[i];
                     name->units = read_artist_text(s, i, &name->text);
                 }
+        } else {
+            s->album_names = zalloc(count * sizeof *s->album_names);
+            if (s->album_names)
+                for (uint32_t i = 0; i < count; i++)
+                    s->album_names[i] = read_album_name(s, i);
         }
-        sort_rows(s, permutation, count);
+        /* Labels are written after sorting. Their aligned allocation holds
+         * count / 2 word-sized indices for merging, including odd counts. */
+        merge_sort(s, permutation, count, (uint32_t *)(void *)keys);
         for (uint32_t i = 0; i < count; i++)
             keys[i] = jump_key(s, permutation[i]);
         permute(rows, permutation, count);
@@ -426,6 +483,7 @@ void sort_albums(void *browser, enum order order)
         }
     }
     release(s->artist_names);
+    release(s->album_names);
     TrackData_ReleaseStringCaches(track_data);
 done:
     release(keys);
