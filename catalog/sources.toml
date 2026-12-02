@@ -137,3 +137,9 @@ tag_prefix = "progress-indicator/v"
 repo = "RepriseOS/repriseos-extensions"
 path = "extensions/library-sorting"
 tag_prefix = "library-sorting/v"
+
+
+[extension-info]
+repo = "RepriseOS/repriseos-extensions"
+path = "extensions/extension-info"
+tag_prefix = "extension-info/v"
