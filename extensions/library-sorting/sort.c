@@ -29,10 +29,16 @@ _Static_assert(sizeof(struct album) == AlbumGroup_bytes, "AlbumGroup layout");
 #define ALBUM_ONLY_FLAGS                                                               \
     (AlbumGroupFlags_Compilation | AlbumGroupFlags_PlaceholderAlbum)
 
+struct artist_name {
+    const uint16_t *text;
+    uint32_t units;
+};
+
 struct sorting {
     void *browser, *track_data;
     struct album *rows;
     const void **records; /* per row, a song of it, NULL before the pass finds one */
+    struct artist_name *artist_names; /* valid while the string caches are held */
     uint16_t *years;      /* per row, 0 for none */
     uint32_t *added;      /* per row, newest date added in Last Added, 0 for none */
     const struct album_artists_service *albums;
@@ -93,8 +99,8 @@ static uint32_t artist_view(void *track_data, uint32_t token, const uint16_t **t
  * Artists, else the name of the row's artist, as for compilations, whose
  * songs do not name the row's artist. Cover Flow's row of unknown albums has
  * no artist and no text. */
-static uint32_t artist_text(const struct sorting *s, uint32_t row,
-                            const uint16_t **text)
+static uint32_t read_artist_text(const struct sorting *s, uint32_t row,
+                                 const uint16_t **text)
 {
     const void *record = s->records[row];
     *text = NULL;
@@ -103,6 +109,15 @@ static uint32_t artist_text(const struct sorting *s, uint32_t row,
     if (s->albums && record && !(s->rows[row].flags & ALBUM_ONLY_FLAGS))
         return s->albums->artist_sort_text(record, text);
     return artist_view(s->track_data, s->rows[row].artist, text);
+}
+
+static uint32_t artist_text(const struct sorting *s, uint32_t row,
+                            const uint16_t **text)
+{
+    if (!s->artist_names)
+        return read_artist_text(s, row, text);
+    *text = s->artist_names[row].text;
+    return s->artist_names[row].units;
 }
 
 static uint32_t slot_of(uint32_t token, uint32_t slots)
@@ -390,6 +405,14 @@ void sort_albums(void *browser, enum order order)
     if (permutation && keys) {
         for (uint32_t i = 0; i < count; i++)
             permutation[i] = i;
+        if (order == ORDER_ARTIST) {
+            s->artist_names = zalloc(count * sizeof *s->artist_names);
+            if (s->artist_names)
+                for (uint32_t i = 0; i < count; i++) {
+                    struct artist_name *name = &s->artist_names[i];
+                    name->units = read_artist_text(s, i, &name->text);
+                }
+        }
         sort_rows(s, permutation, count);
         for (uint32_t i = 0; i < count; i++)
             keys[i] = jump_key(s, permutation[i]);
@@ -402,6 +425,7 @@ void sort_albums(void *browser, enum order order)
             keys = NULL;
         }
     }
+    release(s->artist_names);
     TrackData_ReleaseStringCaches(track_data);
 done:
     release(keys);

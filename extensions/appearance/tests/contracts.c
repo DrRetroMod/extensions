@@ -320,10 +320,13 @@ uint32_t rv_hook_next(const void *next, uint32_t a, uint32_t b, uint32_t c, uint
 static int binds,
     bind_failures_at; /* hooks bound now; the bind that fails (1-based), 0 for none */
 
+static int legacy_sites_only;
+
 int rv_hook_bind(rv_extension_handle s, const struct rv_hook *hook)
 {
     (void)s;
-    (void)hook;
+    if (legacy_sites_only && hook->site == RV_SITE_ArtworkReflection_Background_word)
+        return RV_BAD_SITE;
     if (bind_failures_at && binds + 1 == bind_failures_at)
         return RV_NO_MEMORY;
     binds++;
@@ -2164,8 +2167,9 @@ static void expect_background(uint32_t r, uint32_t g, uint32_t b, uint32_t rgb56
 {
     assert(clear_color(0x10000, 0x10000, 0x10000, 0x4321, NULL) == 0x600d);
     assert(passed[0] == r && passed[1] == g && passed[2] == b && passed[3] == 0x4321);
-    assert(reflection_blend(0xabcd, 0xffff, 0x8000, NULL) == 0x600d);
-    assert(passed[0] == 0xabcd && passed[1] == rgb565 && passed[2] == 0x8000);
+    assert(bind_reflection(background_themed()));
+    assert((reflection_bound ? reflection_word.word : 0xffff) == rgb565);
+    assert(bind_reflection(0));
 }
 
 static void expect_bar(const uint8_t *color, enum bar_slot slot, unsigned well,
@@ -2801,6 +2805,13 @@ static void bind_contracts(void)
     assert(render_bind(1) && binds == (int)THEMED_HOOKS);
     assert(render_bind(1) && binds == (int)THEMED_HOOKS);
     assert(render_bind(0) && binds == 0);
+    legacy_sites_only = 1;
+    assert(bind_reflection(1) && reflection_bound == &legacy_blend && binds == 1);
+    assert(reflection_blend(0xabcd, 0xffff, 0x8000, NULL) == 0x600d);
+    assert(passed[0] == 0xabcd && passed[1] == reflection_word.word &&
+           passed[2] == 0x8000);
+    assert(bind_reflection(0) && !binds);
+    legacy_sites_only = 0;
     bind_failures_at = 5;
     assert(!render_bind(1) && binds == 0);
     bind_failures_at = 0;
@@ -2833,7 +2844,7 @@ static void look_contracts(void)
     assert(!strcmp(look_problem(PANE_THEME), "Theme unavailable") &&
            !look_problem(PANE_DARK));
     assert(look_dark_available() &&
-           binds == (int)THEMED_HOOKS + 1); /* the draw hooks and the latch */
+           binds == (int)THEMED_HOOKS + 2); /* the draw hooks, reflection and latch */
     assert(canvas_colors && redraws == 1 && !module_loaded && !open_files &&
            !look_theming_off());
     /* The canvases take Classic dark's roles, the derived ones included. */

@@ -14,11 +14,14 @@
 
 /* The host doubles as the core: counted blocks, and Album Artists' service
  * when the test offers it. */
-static unsigned live_blocks;
+static unsigned live_blocks, artist_reads;
+static int deny_artist_cache;
 
 void *rv_alloc(rv_extension_handle s, uint32_t bytes)
 {
     (void)s;
+    if (deny_artist_cache && bytes == 6 * sizeof(struct artist_name))
+        return NULL;
     void *block = calloc(1, bytes);
     assert(block);
     live_blocks++;
@@ -155,6 +158,7 @@ static uint32_t service_key(const void *record)
 static uint32_t service_sort(const void *record, const uint16_t **text)
 {
     assert(pins);
+    artist_reads++;
     *text = sort_as[song(record)];
     uint32_t units = 0;
     while ((*text)[units])
@@ -293,6 +297,10 @@ int main(void)
     offered = &service;
     sort_as[0] = sort_as[1] = u"Aardvark";
     expect(ORDER_ARTIST, (const uint32_t[]){17, 34, 18, 68, 51, 96}, "A A A M V #");
+    assert(artist_reads == 4);
+    deny_artist_cache = 1;
+    expect(ORDER_ARTIST, (const uint32_t[]){17, 34, 18, 68, 51, 96}, "A A A M V #");
+    deny_artist_cache = 0;
 
     /* A song without an artist takes the row without an artist of its album
      * name, with Album Artists and without. */

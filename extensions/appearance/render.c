@@ -258,13 +258,42 @@ static uint32_t clear_color(uint32_t red, uint32_t green, uint32_t blue, uint32_
     return rv_hook_next(next, red, green, blue, alpha, 0, 0);
 }
 
-/* (pixel, background, weight): the album art reflection fading to the background. */
+/* Older cores expose only the per-pixel blend call. Keep its input colour
+ * cached so a reflection never needs to look up the palette per pixel. */
+#ifndef RV_SITE_ArtworkReflection_Background_word
+#define RV_SITE_ArtworkReflection_Background_word 0x7aba078c
+#endif
+static struct rv_hook reflection_word =
+    RV_HOOK_WORD(RV_SITE_ArtworkReflection_Background_word, 0xffff);
 static uint32_t reflection_blend(uint32_t pixel, uint32_t background, uint32_t weight,
                                  const void *next)
 {
-    if (background_themed())
-        background = rgb565_pack(style_color(RVT_ROLE_BACKGROUND));
-    return rv_hook_next(next, pixel, background, weight, 0, 0, 0);
+    (void)background;
+    return rv_hook_next(next, pixel, reflection_word.word, weight, 0, 0, 0);
+}
+
+static const struct rv_hook legacy_blend =
+    RV_HOOK_FILTER(RV_SITE_ArtworkReflection_Blend_call, reflection_blend);
+static const struct rv_hook *reflection_bound;
+
+static int bind_reflection(int themed)
+{
+    uint32_t color = themed ? rgb565_pack(style_color(RVT_ROLE_BACKGROUND)) : 0xffff;
+    if (reflection_bound && themed && reflection_word.word == color)
+        return 1;
+    if (reflection_bound) {
+        rv_hook_unbind(self, reflection_bound);
+        reflection_bound = NULL;
+    }
+    if (!themed)
+        return 1;
+    reflection_word.word = color;
+    int result = rv_hook_bind(self, &reflection_word);
+    if (result == RV_OK)
+        reflection_bound = &reflection_word;
+    else if (result == RV_BAD_SITE && rv_hook_bind(self, &legacy_blend) == RV_OK)
+        reflection_bound = &legacy_blend;
+    return reflection_bound != NULL;
 }
 
 /* (context, rgba, view): a bitmap view's mask colour. Tinted masks take their
@@ -365,7 +394,6 @@ static const struct rv_hook themed_hooks[] = {
     RV_HOOK_FILTER(RV_SITE_View_BackgroundFill_call, background_fill),
     RV_HOOK_FILTER(RV_SITE_CoverFlow_ClearColor_call, clear_color),
     RV_HOOK_FILTER(RV_SITE_AlbumArt_ClearColor_call, clear_color),
-    RV_HOOK_FILTER(RV_SITE_ArtworkReflection_Blend_call, reflection_blend),
     RV_HOOK_FILTER(RV_SITE_BitmapView_DrawColor_call, bitmap_color),
     RV_HOOK_FILTER(RV_SITE_KeyboardView_DrawColor_call, keyboard_color),
     RV_HOOK_FILTER(RV_SITE_OptionBarView_DrawColor_call, option_bar_color),
@@ -388,9 +416,10 @@ int render_bind(int on)
         while (bound < THEMED_HOOKS &&
                rv_hook_bind(self, &themed_hooks[bound]) == RV_OK)
             bound++;
-        if (bound == THEMED_HOOKS)
+        if (bound == THEMED_HOOKS && bind_reflection(background_themed()))
             return 1;
     }
+    bind_reflection(0);
     while (bound)
         rv_hook_unbind(self, &themed_hooks[--bound]);
     return !on;
