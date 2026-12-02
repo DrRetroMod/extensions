@@ -18,5 +18,4 @@ indent-style = "space"
 
 [tool.ruff.lint.per-file-ignores]
 # Scripts that put another directory on sys.path before importing from it.
-"extensions/*/assets/render.py" = ["E402"]
 "tools/catalog.py" = ["E402"]
