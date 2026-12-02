@@ -11,7 +11,6 @@
 #include "stock.h"
 #include "style.h"
 
-const struct rv_api *api;
 rv_extension_handle self;
 const struct main_service *main_module;
 
@@ -59,8 +58,6 @@ static enum switch_result recover(struct look_state *s, const uint32_t *touched)
     }
     main_module->assets_drop();
     main_module->style_reset();
-    main_module->style_set_dark(0);
-    main_module->style_set_accent(ACCENT_DEFAULT);
     main_module->tint_refresh();
     return restored ? SWITCH_RECOVERED : SWITCH_RESTORE_FAILED;
 }
@@ -73,14 +70,14 @@ static enum switch_result switch_apply(struct rv_file *file, const struct look *
     struct pack pack;
     enum switch_result result;
     memset(target, 0, sizeof target);
-    if (!stock_usable(s) || (file && !pack_open(file, look->header_crc, place, &pack)))
+    if (!stock_usable(s) || !pack_open(file, look->header_crc, place, &pack))
         return SWITCH_LOAD_FAILED;
-    /* The Classic dark art carries colours the stock look already has. */
-    if (file && !look->id[0] && !pack_plain(&pack))
+    /* Classic's packs carry colours and art only. */
+    if (!look->id[0] && !pack_plain(&pack))
         return SWITCH_LOAD_FAILED;
     if (!stock_open())
         return SWITCH_LOAD_FAILED;
-    int applied = !file || pack_apply(&pack, target, s->assets);
+    int applied = pack_apply(&pack, target, s->assets);
     if (!applied && empty(target)) {
         /* Nothing changed: the look on the screen keeps its bitmaps. */
         main_module->assets_reserve(0);
@@ -96,14 +93,8 @@ static enum switch_result switch_apply(struct rv_file *file, const struct look *
     }
     s->active = *look;
     memcpy(s->assets, target, sizeof s->assets);
-    if (file)
-        main_module->assets_commit();
-    else
-        main_module->assets_drop();
-    if (look->id[0])
-        main_module->style_set((const uint8_t *)pack.style);
-    else
-        main_module->style_reset();
+    main_module->assets_commit();
+    main_module->style_set((const uint8_t *)pack.style, look->id[0] != 0);
     main_module->style_set_dark(look->dark);
     main_module->style_set_accent(look->accent);
     main_module->tint_refresh();
@@ -145,11 +136,9 @@ static const struct switch_service service = {switch_apply, switch_accent,
 
 static const struct rv_descriptor module = {.size = sizeof module, .service = &service};
 
-const struct rv_descriptor *rv_module_entry(const struct rv_api *core,
-                                            rv_extension_handle handle)
+const struct rv_descriptor *rv_module_entry(rv_extension_handle handle)
 {
-    api = core;
     self = handle;
-    main_module = api->module_service(self, 0);
+    main_module = rv_module_service(self, 0);
     return &module;
 }

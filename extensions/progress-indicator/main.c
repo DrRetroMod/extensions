@@ -8,7 +8,6 @@
 #include "rv_ui.h"
 #include <stddef.h>
 
-static const struct rv_api *api;
 static rv_extension_handle self;
 static int stopping;
 
@@ -23,8 +22,8 @@ static struct borrower *borrowers;
 
 static void *icon_of(void *model, unsigned selected)
 {
-    return (uint8_t *)model + (selected ? MediaListModel_selected_status_icon
-                                        : MediaListModel_status_icon);
+    return (uint8_t *)model + (selected ? MediaListSelection_selected_status_icon
+                                        : MediaListSelection_status_icon);
 }
 
 /* Player locked. */
@@ -50,7 +49,7 @@ static struct borrower *remember(void *model)
     for (struct borrower *b = borrowers; b; b = b->next)
         if (b->model == model)
             return b;
-    struct borrower *b = api->alloc(self, sizeof *b);
+    struct borrower *b = rv_alloc(self, sizeof *b);
     if (b) {
         *b = (struct borrower){.next = borrowers, .model = model};
         borrowers = b;
@@ -64,18 +63,18 @@ static uint32_t destroy(uintptr_t model, const void *next)
         struct borrower *b = *link;
         if (b->model == (void *)model) {
             *link = b->next;
-            api->free(self, b);
+            rv_free(self, b);
             break;
         }
     }
-    return api->hook_next(next, model, 0, 0, 0, 0, 0);
+    return rv_hook_next(next, model, 0, 0, 0, 0, 0);
 }
 
 static uint32_t property(uintptr_t model_address, uint32_t type, uint32_t property,
                          uint32_t row, const void *next, uintptr_t *out)
 {
     uint32_t handled =
-        api->hook_next(next, model_address, type, property, row, (uintptr_t)out, 0);
+        rv_hook_next(next, model_address, type, property, row, (uintptr_t)out, 0);
     if (!handled || stopping || type != Property_Drawable || (int32_t)row < 0 ||
         (property != Property_PodcastStatus &&
          property != Property_PodcastStatusSelected &&
@@ -83,13 +82,13 @@ static uint32_t property(uintptr_t model_address, uint32_t type, uint32_t proper
          property != Property_ITunesUStatusSelected))
         return handled;
     void *model = (void *)model_address;
-    if (RV_FIELD(model, MediaListModel_all_row, uint8_t)) {
+    if (RV_FIELD(model, MediaListSelection_all_row, uint8_t)) {
         if (!row)
             return handled;
         row--;
     }
     void *player = MediaPlayer_GetInstance();
-    void *source = LibraryModelRef_Get((uint8_t *)model + MediaListModel_source);
+    void *source = LibraryModelRef_Get((uint8_t *)model + MediaListSelection_model);
     if (!player || !source)
         return handled;
     uint32_t storage[MediaItem_bytes / 4];
@@ -136,14 +135,14 @@ static void unload(void)
             if (progress_bitmap_owns(RV_FIELD(icon, Bitmap_pixels, const void *)))
                 Bitmap_LoadResource(icon, b->native[selected], 0, 0);
         }
-        api->free(self, b);
+        rv_free(self, b);
     }
 }
 
 static const struct rv_hook hooks[] = {
-    RV_HOOK_FILTER(RV_SITE_MediaListModel_IndexedProperty_slot, property),
-    RV_HOOK_FILTER(RV_SITE_MediaListModel_Destroy_slot, destroy),
-    RV_HOOK_FILTER(RV_SITE_MediaListModel_Destroy_call, destroy),
+    RV_HOOK_FILTER(RV_SITE_MediaListSelection_IndexedProperty_slot, property),
+    RV_HOOK_FILTER(RV_SITE_MediaListSelection_Destroy_slot, destroy),
+    RV_HOOK_FILTER(RV_SITE_MediaListSelection_Destroy_call, destroy),
 };
 static const struct rv_descriptor descriptor = {
     .size = sizeof descriptor,
@@ -151,10 +150,8 @@ static const struct rv_descriptor descriptor = {
     .unload = unload,
 };
 
-const struct rv_descriptor *rv_module_entry(const struct rv_api *core,
-                                            rv_extension_handle handle)
+const struct rv_descriptor *rv_module_entry(rv_extension_handle handle)
 {
-    api = core;
     self = handle;
     return &descriptor;
 }

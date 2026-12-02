@@ -2,8 +2,8 @@
 
 /* The Channels screen: the stereo image as a half disc, Left and Right at
  * its arms, with a lobe as wide as the chosen mode and width leave it. The
- * wheel picks Mode or Width, Select edits it, holding Select puts it back to
- * its default and Menu steps back out. Every change plays at once. */
+ * wheel picks Mode or, in Custom, Width. Select edits it, holding Select puts
+ * it back to its default and Menu steps back out. Every change plays at once. */
 
 #include "labels.h"
 #include "rv_canvas.h"
@@ -11,7 +11,6 @@
 #include "rv_ui.h"
 #include "shared.h"
 
-static const struct rv_api *api;
 static rv_extension_handle self;
 
 enum { DEPTH_PARAMETER, DEPTH_EDIT, DEPTHS };
@@ -36,7 +35,7 @@ static struct {
 
 static int value(int parameter)
 {
-    return rv_clamp(api->setting_get_int(self, keys[parameter]), 0,
+    return rv_clamp(rv_setting_get_int(self, keys[parameter]), 0,
                     counts[parameter] - 1);
 }
 
@@ -98,46 +97,52 @@ static void tag(const struct rv_canvas *c, int x, int y, const char *text)
                    RV_ALIGN_CENTER, RV_CANVAS_ACCENT);
 }
 
-/* A curve's two sides on one row, each a run from where it was on the row
- * below to where it is now, so a flat stretch stays joined. */
-static void sides(const struct rv_canvas *c, int y, int from, int to, int thickness,
-                  uint8_t color)
+/* One edge of the lobe, from the listener at (cx, cy) out to the arc. It leans
+ * `w` pixels across for 100 up, negative to the left. Positions are in
+ * 1/16 px. The edge starts a pixel up. Its round end then stays above the
+ * baseline. */
+static void edge(const struct rv_canvas *c, int cx, int cy, int w)
 {
-    int centre = c->width / 2;
-    int near = from < to ? from : to;
-    int far = from > to ? from : to;
-    rv_canvas_rect(c, centre - far - thickness + 1, y, far - near + thickness, 1,
-                   color);
-    rv_canvas_rect(c, centre + near, y, far - near + thickness, 1, color);
+    int length = isqrt(w * w + 10000);
+    rv_canvas_line(c, cx, cy - 16, cx + RADIUS * 16 * w / length,
+                   cy - RADIUS * 16 * 100 / length, 2, RV_CANVAS_ACCENT);
 }
 
-/* The half disc row by row: the arc and the 45-degree arms of the Stereo frame
- * in the grid colour, then the lobe, whose edge a hard-panned source sits on,
- * at tan(angle) = width / 100 from the centre line, held inside the arc. */
+/* The half disc: the lobe washed row by row, the arc and the 45-degree arms of
+ * the Stereo frame over it in the grid colour, then the lobe's edges and rim
+ * in the accent. A hard-panned source sits on an edge. The edge lies at
+ * tan(angle) = width / 100 from the centre line, held inside the arc. */
 static void draw_image(const struct rv_canvas *c, const struct image *image)
 {
     int centre = c->width / 2;
     rv_canvas_header(c, "Stereo image", NULL, 0);
-    int d_below = RADIUS, e_below = 0;
-    for (int h = 1; h <= RADIUS; h++) {
-        int y = CENTRE_Y - h;
-        int d = isqrt(RADIUS * RADIUS - h * h);
-        sides(c, y, d_below, d, 1, RV_CANVAS_GRID);
-        if (image->lobe) {
+    if (image->lobe) {
+        for (int h = 1; h <= RADIUS; h++) {
+            int d = isqrt(RADIUS * RADIUS - h * h);
             int e = h * image->width / 100;
             if (e > d)
                 e = d;
-            rv_canvas_rect(c, centre - e, y, 2 * e + 1, 1, RV_CANVAS_SELECTION);
-            if (h <= d)
-                sides(c, y, h, h, 1, RV_CANVAS_GRID);
-            sides(c, y, h == 1 ? e : e_below, e, 2, RV_CANVAS_ACCENT);
-            e_below = e;
-        } else if (h <= d) {
-            sides(c, y, h, h, 1, RV_CANVAS_GRID);
+            rv_canvas_rect(c, centre - e, CENTRE_Y - h, 2 * e + 1, 1,
+                           RV_CANVAS_ACCENT_WASH);
         }
-        d_below = d;
     }
-    rv_canvas_rect(c, centre - RADIUS, CENTRE_Y, 2 * RADIUS + 1, 1, RV_CANVAS_GRID);
+    /* The listener sits at the centre of its pixel, in 1/16 px. An arm ends on
+     * the arc at 181/256 of the radius across and up. */
+    int cx = centre * 16 + 8, cy = CENTRE_Y * 16 + 8, arm = RADIUS * 16 * 181 / 256;
+    rv_canvas_arc(c, cx, cy, RADIUS * 16, 1, 0, -1, 0, 1, RV_CANVAS_FILL);
+    rv_canvas_line(c, cx, cy, cx - arm, cy - arm, 1, RV_CANVAS_FILL);
+    rv_canvas_line(c, cx, cy, cx + arm, cy - arm, 1, RV_CANVAS_FILL);
+    if (image->lobe) {
+        int w = image->width;
+        edge(c, cx, cy, w);
+        /* At 0 % both edges are the centre line, with no rim between. */
+        if (w) {
+            edge(c, cx, cy, -w);
+            rv_canvas_arc(c, cx, cy, RADIUS * 16, w, -100, -w, -100, 2,
+                          RV_CANVAS_ACCENT);
+        }
+    }
+    rv_canvas_rect(c, centre - RADIUS, CENTRE_Y, 2 * RADIUS + 1, 1, RV_CANVAS_FILL);
     if (image->baseline)
         rv_canvas_rect(c, centre - RADIUS, CENTRE_Y - 1, 2 * RADIUS + 1, 2,
                        RV_CANVAS_ACCENT);
@@ -157,8 +162,11 @@ static void draw_image(const struct rv_canvas *c, const struct image *image)
         tag(c, centre, CENTRE_Y - TAG_RADIUS, image->top_tag);
 }
 
-/* The Width cell reads inactive while another mode than Custom plays it no part. */
-static void draw_parameters(const struct rv_canvas *c, int custom)
+/* Outside Custom the Width cell reads inactive and shows the width the mode
+ * plays. Swap mirrors the sides and plays -100 %. Karaoke plays only the side
+ * signal and shows a hyphen. Custom shows the stored width. */
+static void draw_parameters(const struct rv_canvas *c, int mode,
+                            const struct image *image)
 {
     char text[PARAM_COUNT][LABEL_BYTES];
     const char *values[PARAM_COUNT];
@@ -169,29 +177,38 @@ static void draw_parameters(const struct rv_canvas *c, int custom)
         states[parameter] = parameter != editor.parameter      ? RV_CELL_IDLE
                             : editor.input.depth == DEPTH_EDIT ? RV_CELL_EDITING
                                                                : RV_CELL_SELECTED;
-        if (!custom && parameter != PARAM_MODE)
-            states[parameter] |= RV_CELL_MUTED;
+    }
+    if (mode != CHANNELS_CUSTOM) {
+        values[PARAM_WIDTH] = "-";
+        if (mode == CHANNELS_SWAP) {
+            values[PARAM_WIDTH] = "-100 %";
+        } else if (image->lobe) {
+            rv_format_int(text[PARAM_WIDTH], LABEL_BYTES, image->width, " %");
+            values[PARAM_WIDTH] = text[PARAM_WIDTH];
+        }
+        states[PARAM_WIDTH] |= RV_CELL_MUTED;
     }
     rv_canvas_cells(c, CELL_TOP, c->height - CELL_TOP, titles, values, states,
                     PARAM_COUNT);
 }
 
-static void draw(const struct rv_context *ctx, const struct rv_gfx *g, int width,
-                 int height)
+static void draw(const struct rv_context *ctx, int width, int height)
 {
     struct rv_canvas c;
     (void)ctx;
-    rv_canvas_begin(&c, g, width, height);
+    rv_canvas_begin(&c, width, height);
     int mode = value(PARAM_MODE);
     struct image image = image_of(mode, value(PARAM_WIDTH));
     draw_image(&c, &image);
-    draw_parameters(&c, mode == CHANNELS_CUSTOM);
+    draw_parameters(&c, mode, &image);
 }
 
 static void wheel(int delta)
 {
     if (editor.input.depth == DEPTH_PARAMETER) {
-        editor.parameter = rv_clamp(editor.parameter + delta, 0, PARAM_COUNT - 1);
+        /* Width plays only in Custom. The wheel stops at Mode in the other modes. */
+        int last = value(PARAM_MODE) == CHANNELS_CUSTOM ? PARAM_COUNT - 1 : PARAM_MODE;
+        editor.parameter = rv_clamp(editor.parameter + delta, 0, last);
         return;
     }
     int previous = value(editor.parameter);
@@ -199,7 +216,7 @@ static void wheel(int delta)
     if (next == previous)
         return;
     /* Main republishes from setting_changed, so the change plays at once. */
-    api->setting_set_int(self, keys[editor.parameter], next);
+    rv_setting_set_int(self, keys[editor.parameter], next);
 }
 
 /* A held Select puts the highlighted value back to its default. */
@@ -208,7 +225,7 @@ static void reset(void)
     if (value(editor.parameter) == defaults[editor.parameter])
         return;
     /* Main republishes from setting_changed, so the change plays at once. */
-    api->setting_set_int(self, keys[editor.parameter], defaults[editor.parameter]);
+    rv_setting_set_int(self, keys[editor.parameter], defaults[editor.parameter]);
 }
 
 static int input(const struct rv_context *ctx, const struct rv_input *input)
@@ -228,7 +245,7 @@ static int input(const struct rv_context *ctx, const struct rv_input *input)
     default:
         break;
     }
-    api->ui_invalidate(self);
+    rv_ui_invalidate(self, NULL);
     return 1;
 }
 
@@ -249,10 +266,8 @@ static const struct rv_descriptor module = {
     RV_SCREENS(screens),
 };
 
-const struct rv_descriptor *rv_module_entry(const struct rv_api *core,
-                                            rv_extension_handle handle)
+const struct rv_descriptor *rv_module_entry(rv_extension_handle handle)
 {
-    api = core;
     self = handle;
     return &module;
 }

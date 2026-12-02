@@ -157,7 +157,7 @@ def tone_tests(dll):
 def response_tests(dll):
     """The editor's curve of each strength is the cut design's response, so it
     peaks at 0 dB or just below."""
-    response = dll.rv_dsp_response
+    response = dll.dsp_response
     response.argtypes = [ctypes.POINTER(Biquad), ctypes.c_uint, ctypes.c_uint]
     response.argtypes += [ctypes.POINTER(ctypes.c_int16), ctypes.c_uint]
     response.restype = None
@@ -168,10 +168,10 @@ def response_tests(dll):
         curve = (ctypes.c_int16 * points)()
         response(bank, STAGES, 44100, curve, points)
         expected = reference(strength, 44100)
-        for hz, tenths in zip(hertz, curve, strict=True):
-            model = 100 * math.log10(power(expected, hz, 44100)) - precut
-            assert abs(tenths - model) <= 1, (hz, tenths, model)
-        assert -5 <= max(curve) <= 0 and min(curve) >= -240
+        for hz, hundredths in zip(hertz, curve, strict=True):
+            model = 1000 * math.log10(power(expected, hz, 44100)) - 10 * precut
+            assert abs(hundredths - model) <= 10, (hz, hundredths, model)
+        assert -50 <= max(curve) <= 0 and min(curve) >= -2400
 
 
 sdk = Path(sys.argv[1]).resolve()

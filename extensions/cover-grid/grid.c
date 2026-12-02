@@ -31,8 +31,6 @@ enum {
     /* The hairline inside each cover's edge: the text colour at 15 %, so a cover
      * stays distinct from a background of its own tone. */
     HAIRLINE_ALPHA = 38,
-    /* An empty tile: the background 11 % toward the text. */
-    TILE_WEIGHT = 28,
     CAPTION_INSET = 8,
     /* The bar's art is this tall; the grid shows GRID_CAPTION of it and the
      * rest falls below the screen. The caption is centred on the whole of it,
@@ -44,6 +42,10 @@ enum {
     MARQUEE_TICK_MS = 40,
     MARQUEE_HOLD_TICKS = 25,
     MARQUEE_GAP = 40,
+    /* The caption rises with the title bar's drop when the grid settles:
+     * 90 ms in three steps. */
+    RISE_TICK_MS = 30,
+    RISE_STEPS = 3,
     IDLE_MS = 1000,
     /* After the session starts or the grid scrolls, cells still showing the
      * placeholder are checked this often, this many times, for a cover the
@@ -63,7 +65,6 @@ struct cover_slot {
     uint32_t bmap[RV_CANVAS_BMAP_BYTES(GRID_COVER, GRID_COVER) / 4];
 };
 
-static const struct rv_api *api;
 static rv_extension_handle self;
 
 static struct {
@@ -78,7 +79,8 @@ static struct {
     uint8_t placeholder_ready, drawn, poll_ticks;
     uint8_t covered, idle_ticks; /* an album's songs are above the grid */
     struct rv_timer *late_timer, *scrollbar_timer, *marquee_timer, *idle_timer,
-        *poll_timer;
+        *poll_timer, *rise_timer;
+    uint8_t rise; /* steps left: the caption sits rise / RISE_STEPS of its height low */
     uint32_t scrollbar_ms; /* since the last scroll */
     uint8_t scrollbar_alpha;
     char caption[256];
@@ -125,7 +127,7 @@ static int meets(const struct rv_rect *clip, int x, int y, int width, int height
 static void invalidate(int x, int y, int width, int height)
 {
     struct rv_rect rect = {(int16_t)x, (int16_t)y, (int16_t)width, (int16_t)height};
-    api->ui_invalidate_rect(self, &rect);
+    rv_ui_invalidate(self, &rect);
 }
 
 /* Redraws one visible cover, or with `lifted` the area it covers when
@@ -136,7 +138,7 @@ static void invalidate_cover(int index, int lifted)
     if (!grid_cell(index, grid.link->top, &x, &y))
         return;
     if (!grid.width) {
-        api->ui_invalidate(self);
+        rv_ui_invalidate(self, NULL);
         return;
     }
     if (!lifted) {
@@ -151,7 +153,7 @@ static void invalidate_cover(int index, int lifted)
 static void stop_timer(struct rv_timer **timer)
 {
     if (*timer)
-        api->timer_stop(self, *timer);
+        rv_timer_stop(self, *timer);
     *timer = NULL;
 }
 
@@ -173,7 +175,7 @@ static void cover_loaded(void *listener, void *item, int index)
         return;
     grid.late |= (uint16_t)(1u << cell);
     if (!grid.late_timer)
-        grid.late_timer = api->timer_start(self, 1, 0, late_fired, NULL);
+        grid.late_timer = rv_timer_start(self, 1, 0, late_fired, NULL);
 }
 
 static const uintptr_t listener_vtable[3] = {0, 0, (uintptr_t)cover_loaded};
@@ -185,7 +187,7 @@ static const uintptr_t *const listener = listener_vtable;
  * start the worker. */
 static void start_session(void)
 {
-    void *block = api->alloc(self, ArtworkSession_bytes);
+    void *block = rv_alloc(self, ArtworkSession_bytes);
     if (!block)
         return;
     grid.session = ArtworkSession_Construct(block, "CoverGrid");
@@ -202,7 +204,7 @@ static void release_session(void)
     if (grid.session) {
         ArtworkSession_Stop(grid.session);
         ArtworkSession_Destroy(grid.session);
-        api->free(self, grid.session);
+        rv_free(self, grid.session);
     }
     grid.session = NULL;
 }
@@ -215,8 +217,7 @@ static const uint8_t *session_cover(int index)
     uint8_t found = 0;
     if (!grid.session || index < 0)
         return NULL;
-    PlaybackArtwork_GetImage(grid.session, image, index, &found,
-                             ArtworkFormat_Cover128);
+    ArtworkSession_GetImage(grid.session, image, index, &found, ArtworkFormat_Cover128);
     return found ? (const uint8_t *)image[0] : NULL;
 }
 
@@ -239,7 +240,7 @@ static const uint8_t *placeholder_source(uint32_t *row_bytes)
 
 static void release_cache(void)
 {
-    api->free(self, grid.cache);
+    rv_free(self, grid.cache);
     grid.cache = NULL;
     grid.late = 0;
     grid.waiting = 0;
@@ -376,7 +377,7 @@ static void poll_start(void)
 {
     grid.poll_ticks = POLL_TICKS;
     if (!grid.poll_timer)
-        grid.poll_timer = api->timer_start(self, POLL_MS, 1, poll_tick, NULL);
+        grid.poll_timer = rv_timer_start(self, POLL_MS, 1, poll_tick, NULL);
 }
 
 /* Like the stock lists, the scrollbar shows when the grid scrolls, holds for
@@ -411,7 +412,7 @@ static void scrollbar_show(void)
     grid.scrollbar_ms = 0;
     if (!grid.scrollbar_timer)
         grid.scrollbar_timer =
-            api->timer_start(self, SCROLLBAR_TICK_MS, 1, scrollbar_tick, NULL);
+            rv_timer_start(self, SCROLLBAR_TICK_MS, 1, scrollbar_tick, NULL);
 }
 
 /* A caption too long for the strip scrolls across it after a pause and
@@ -512,52 +513,48 @@ static void update_caption(void)
 
 /* Drawing */
 
-static void fill(const struct rv_gfx *g, int x, int y, int width, int height,
-                 rv_color color)
+static void fill(int x, int y, int width, int height, rv_color color)
 {
     struct rv_rect rect = {(int16_t)x, (int16_t)y, (int16_t)width, (int16_t)height};
     if (width > 0 && height > 0)
-        g->fill(&rect, color);
+        rv_gfx_fill(&rect, color);
 }
 
 /* A rectangle's outline `thickness` px wide, inside it. */
-static void frame(const struct rv_gfx *g, int x, int y, int width, int height,
-                  int thickness, rv_color color)
+static void frame(int x, int y, int width, int height, int thickness, rv_color color)
 {
-    fill(g, x, y, width, thickness, color);
-    fill(g, x, y + height - thickness, width, thickness, color);
-    fill(g, x, y + thickness, thickness, height - 2 * thickness, color);
-    fill(g, x + width - thickness, y + thickness, thickness, height - 2 * thickness,
+    fill(x, y, width, thickness, color);
+    fill(x, y + height - thickness, width, thickness, color);
+    fill(x, y + thickness, thickness, height - 2 * thickness, color);
+    fill(x + width - thickness, y + thickness, thickness, height - 2 * thickness,
          color);
 }
 
 /* Background in the margins and gaps around the covers; the covers and the
  * caption paint the rest. */
-static void draw_gaps(const struct rv_gfx *g, const struct rv_rect *clip,
-                      rv_color background)
+static void draw_gaps(const struct rv_rect *clip, rv_color background)
 {
     int width = grid.width, height = grid.height;
     if (meets(clip, 0, 0, width, GRID_MARGIN))
-        fill(g, 0, 0, width, GRID_MARGIN, background);
+        fill(0, 0, width, GRID_MARGIN, background);
     for (int column = 0; column <= GRID_COLUMNS; column++) {
         int x = column ? GRID_MARGIN + column * GRID_PITCH - GRID_GAP : 0;
         int gap = !column ? GRID_MARGIN : column == GRID_COLUMNS ? width - x : GRID_GAP;
         if (meets(clip, x, GRID_MARGIN, gap, height - GRID_MARGIN))
-            fill(g, x, GRID_MARGIN, gap, height - GRID_MARGIN, background);
+            fill(x, GRID_MARGIN, gap, height - GRID_MARGIN, background);
     }
     for (int row = 0; row < GRID_VISIBLE_ROWS; row++) {
         int y = GRID_MARGIN + row * GRID_PITCH + GRID_COVER;
         int gap = height - y < GRID_GAP ? height - y : GRID_GAP;
         if (meets(clip, 0, y, width, gap))
-            fill(g, 0, y, width, gap, background);
+            fill(0, y, width, gap, background);
     }
 }
 
 /* The selected cover, lifted over its neighbours: its shadow, its edge in the
  * selection colour, then its art box-filtered strip by strip from the
  * session's 128 px cover or Cover Flow's placeholder. */
-static void draw_lifted(const struct rv_gfx *g, const struct rv_rect *clip, int x,
-                        int y, rv_color tile)
+static void draw_lifted(const struct rv_rect *clip, int x, int y, rv_color tile)
 {
     int edge = GRID_LIFT_SIZE + 2 * GRID_EDGE;
     grid_lift_origin(x, y, grid.width, grid.height, &x, &y);
@@ -565,16 +562,16 @@ static void draw_lifted(const struct rv_gfx *g, const struct rv_rect *clip, int 
                GRID_LIFT_SIZE + 2 * DECOR))
         return;
     for (int d = GRID_SHADOW; d >= 1; d--)
-        frame(g, x - GRID_EDGE - d, y - GRID_EDGE - d + 1, edge + 2 * d, edge + 2 * d,
-              1, (rv_color)shadow_alpha[d - 1] << 24 | SHADOW);
-    frame(g, x - GRID_EDGE, y - GRID_EDGE, edge, edge, GRID_EDGE,
-          g->color(RV_COLOR_HIGHLIGHT));
+        frame(x - GRID_EDGE - d, y - GRID_EDGE - d + 1, edge + 2 * d, edge + 2 * d, 1,
+              (rv_color)shadow_alpha[d - 1] << 24 | SHADOW);
+    frame(x - GRID_EDGE, y - GRID_EDGE, edge, edge, GRID_EDGE,
+          rv_gfx_color(RV_COLOR_HIGHLIGHT));
     uint32_t row_bytes = SCALE_SOURCE * 2;
     const uint8_t *source = session_cover(grid.link->selected);
     if (!source)
         source = placeholder_source(&row_bytes);
     if (!source) {
-        fill(g, x, y, GRID_LIFT_SIZE, GRID_LIFT_SIZE, tile);
+        fill(x, y, GRID_LIFT_SIZE, GRID_LIFT_SIZE, tile);
         return;
     }
 
@@ -592,13 +589,12 @@ static void draw_lifted(const struct rv_gfx *g, const struct rv_rect *clip, int 
         for (int row = 0; row < rows; row++)
             scale_row(pixels + row * PITCH, &scale, source, row_bytes, first + row, 0,
                       GRID_LIFT_SIZE);
-        g->bmap_rows(x, y + first, strip, rows, 0);
+        rv_gfx_bmap_rows(x, y + first, strip, rows, 0);
     }
 }
 
 /* Caps and a tiled centre, flush with the right edge over the covers. */
-static void draw_scrollbar(const struct rv_gfx *g, const struct rv_rect *clip,
-                           int albums)
+static void draw_scrollbar(const struct rv_rect *clip, int albums)
 {
     uint32_t alpha = scrollbar_alpha();
     grid.scrollbar_alpha = (uint8_t)alpha;
@@ -620,55 +616,62 @@ static void draw_scrollbar(const struct rv_gfx *g, const struct rv_rect *clip,
     if (!meets(clip, x, y0, width, y1 - y0))
         return;
     int end = y1 - bottom_rows;
-    g->bmap_rows_blend(x, y0, top, top_rows, (uint8_t)alpha);
+    rv_gfx_bmap_rows_blend(x, y0, top, top_rows, (uint8_t)alpha);
     for (int y = y0 + top_rows; y < end; y += centre_rows)
-        g->bmap_rows_blend(x, y, centre, end - y < centre_rows ? end - y : centre_rows,
-                           (uint8_t)alpha);
-    g->bmap_rows_blend(x, end, bottom, bottom_rows, (uint8_t)alpha);
+        rv_gfx_bmap_rows_blend(x, y, centre,
+                               end - y < centre_rows ? end - y : centre_rows,
+                               (uint8_t)alpha);
+    rv_gfx_bmap_rows_blend(x, end, bottom, bottom_rows, (uint8_t)alpha);
 }
 
 /* The status bar's art with the caption on it, centred when it fits. */
-static void draw_caption(const struct rv_gfx *g, const struct rv_rect *clip,
-                         rv_color background)
+static void draw_caption(const struct rv_rect *clip, rv_color background)
 {
     int y = grid.height, width = grid.width;
     if (!meets(clip, 0, y, width, GRID_CAPTION))
         return;
+    if (grid.rise) {
+        int low = GRID_CAPTION * grid.rise / RISE_STEPS;
+        fill(0, y, width, low, background);
+        if (low == GRID_CAPTION)
+            return;
+        y += low;
+    }
     /* The bar's art is translucent at its edges, as it is over the Now Playing
      * background, so the strip is painted before it or the covers show
      * through. */
-    fill(g, 0, y, width, GRID_CAPTION, background);
+    fill(0, y, width, GRID_CAPTION, background);
     const uint8_t *bar = stock_bitmap(RES_StatusBarBlack_Background_Image);
     if (bar)
-        g->bmap_rows(0, y, bar, GRID_CAPTION, 0);
+        rv_gfx_bmap_rows(0, y, bar, GRID_CAPTION, 0);
     if (!grid.caption[0])
         return;
     if (grid.caption_width < 0)
-        grid.caption_width = g->measure(RV_FONT_TITLE, grid.caption);
-    int text_y = y + (CAPTION_ART_ROWS - g->line_height(RV_FONT_TITLE)) / 2;
+        grid.caption_width = rv_gfx_measure(RV_FONT_TITLE, grid.caption);
+    int text_y = y + (CAPTION_ART_ROWS - rv_gfx_line_height(RV_FONT_TITLE)) / 2;
     if (grid.caption_width <= width - 2 * CAPTION_INSET) {
         stop_timer(&grid.marquee_timer);
-        g->text((width - grid.caption_width) / 2, text_y, RV_FONT_TITLE, CAPTION_INK,
-                grid.caption);
+        rv_gfx_text((width - grid.caption_width) / 2, text_y, RV_FONT_TITLE,
+                    CAPTION_INK, grid.caption);
         return;
     }
     int x = CAPTION_INSET - grid.marquee_offset;
-    g->text(x, text_y, RV_FONT_TITLE, CAPTION_INK, grid.caption);
+    rv_gfx_text(x, text_y, RV_FONT_TITLE, CAPTION_INK, grid.caption);
     if (x + grid.caption_width + MARQUEE_GAP < width)
-        g->text(x + grid.caption_width + MARQUEE_GAP, text_y, RV_FONT_TITLE,
-                CAPTION_INK, grid.caption);
+        rv_gfx_text(x + grid.caption_width + MARQUEE_GAP, text_y, RV_FONT_TITLE,
+                    CAPTION_INK, grid.caption);
     if (!grid.marquee_timer)
         grid.marquee_timer =
-            api->timer_start(self, MARQUEE_TICK_MS, 1, marquee_tick, NULL);
+            rv_timer_start(self, MARQUEE_TICK_MS, 1, marquee_tick, NULL);
 }
 
-static void draw(const struct rv_context *ctx, const struct rv_gfx *g, int width,
-                 int height)
+static void draw(const struct rv_context *ctx, int width, int height)
 {
     (void)ctx;
-    const struct rv_rect *clip = g->clip();
-    rv_color background = g->color(RV_COLOR_BACKGROUND), text = g->color(RV_COLOR_TEXT);
-    rv_color tile = g->mix(background, text, TILE_WEIGHT);
+    const struct rv_rect *clip = rv_gfx_clip();
+    rv_color background = rv_gfx_color(RV_COLOR_BACKGROUND),
+             text = rv_gfx_color(RV_COLOR_TEXT);
+    rv_color tile = rv_gfx_color(RV_COLOR_FILL); /* an empty tile */
     grid.width = width;
     grid.height = height - GRID_CAPTION;
     grid.drawn = 1;
@@ -677,12 +680,12 @@ static void draw(const struct rv_context *ctx, const struct rv_gfx *g, int width
         empty_cache();
     grid.hairline = text;
     if (!grid.cache &&
-        (grid.cache = api->alloc(self, (CACHE_SLOTS + 1) * sizeof *grid.cache)))
+        (grid.cache = rv_alloc(self, (CACHE_SLOTS + 1) * sizeof *grid.cache)))
         empty_cache();
     if (!grid.session)
         start_session();
 
-    draw_gaps(g, clip, background);
+    draw_gaps(clip, background);
     int albums = count(), budget = SCALES_PER_DRAW;
     int lifted_x = -1, lifted_y = 0;
     uint16_t late = 0;
@@ -703,7 +706,7 @@ static void draw(const struct rv_context *ctx, const struct rv_gfx *g, int width
             if (!meets(clip, x, y, GRID_COVER, side))
                 continue;
             if (index >= albums) {
-                fill(g, x, y, GRID_COVER, side, background);
+                fill(x, y, GRID_COVER, side, background);
                 continue;
             }
             int pending = 0;
@@ -718,18 +721,18 @@ static void draw(const struct rv_context *ctx, const struct rv_gfx *g, int width
             if (!slot)
                 slot = placeholder();
             if (slot)
-                g->bmap(x, y, slot->bmap);
+                rv_gfx_bmap(x, y, slot->bmap);
             else
-                fill(g, x, y, GRID_COVER, side, tile);
+                fill(x, y, GRID_COVER, side, tile);
         }
     }
     if (lifted_x >= 0)
-        draw_lifted(g, clip, lifted_x, lifted_y, tile);
-    draw_scrollbar(g, clip, albums);
-    draw_caption(g, clip, background);
+        draw_lifted(clip, lifted_x, lifted_y, tile);
+    draw_scrollbar(clip, albums);
+    draw_caption(clip, background);
     grid.late |= late;
     if (grid.late && !grid.late_timer)
-        grid.late_timer = api->timer_start(self, 1, 0, late_fired, NULL);
+        grid.late_timer = rv_timer_start(self, 1, 0, late_fired, NULL);
 }
 
 /* Input */
@@ -765,7 +768,7 @@ static void open_album(const struct rv_context *ctx)
     grid.covered = 1;
     grid.idle_ticks = 0;
     if (!grid.idle_timer)
-        grid.idle_timer = api->timer_start(self, IDLE_MS, 1, idle_tick, NULL);
+        grid.idle_timer = rv_timer_start(self, IDLE_MS, 1, idle_tick, NULL);
     rv_controller_push(ctx->controller, screen);
 }
 
@@ -795,7 +798,7 @@ static int input(const struct rv_context *ctx, const struct rv_input *in)
             grid.waiting = 0;
             scrollbar_show();
             poll_start();
-            api->ui_invalidate(self);
+            rv_ui_invalidate(self, NULL);
         } else {
             /* Only the two lifted areas change. */
             invalidate_cover(previous, 1);
@@ -818,7 +821,24 @@ static void opened(const struct rv_context *ctx)
     memset(&grid, 0, sizeof grid);
     grid.link = ctx->arg;
     grid.caption_width = -1;
+    grid.rise = RISE_STEPS; /* below the screen until the grid settles */
     update_caption();
+}
+
+static void rise_tick(void *arg)
+{
+    (void)arg;
+    if (!--grid.rise)
+        stop_timer(&grid.rise_timer);
+    invalidate(0, grid.height, grid.width, GRID_CAPTION);
+}
+
+/* The title bar starts to drop in. */
+static void settled(const struct rv_context *ctx)
+{
+    (void)ctx;
+    if (grid.rise && !grid.rise_timer)
+        grid.rise_timer = rv_timer_start(self, RISE_TICK_MS, 1, rise_tick, NULL);
 }
 
 static void release_grid(void)
@@ -828,6 +848,7 @@ static void release_grid(void)
     stop_timer(&grid.marquee_timer);
     stop_timer(&grid.idle_timer);
     stop_timer(&grid.poll_timer);
+    stop_timer(&grid.rise_timer);
     release_session();
     release_cache();
     if (grid.link && grid.link->reference)
@@ -844,8 +865,9 @@ static void closed(const struct rv_context *ctx)
 }
 
 static const struct rv_screen screens[] = {
-    RV_SCREEN_CANVAS("grid", "Cover Grid", draw, input, .opened = opened,
-                     .closed = closed),
+    RV_SCREEN_CANVAS("grid", "Cover Grid", draw, input,
+                     .transition = RV_TRANSITION_REVEAL, .opened = opened,
+                     .settled = settled, .closed = closed),
 };
 
 /* An unload while the grid is open, as after disk mode, gets no closed: the
@@ -856,10 +878,8 @@ static const struct rv_descriptor module = {
     .unload = release_grid,
 };
 
-const struct rv_descriptor *rv_module_entry(const struct rv_api *core,
-                                            rv_extension_handle handle)
+const struct rv_descriptor *rv_module_entry(rv_extension_handle handle)
 {
-    api = core;
     self = handle;
     return &module;
 }

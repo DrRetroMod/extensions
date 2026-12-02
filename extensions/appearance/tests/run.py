@@ -16,9 +16,21 @@ root = Path(__file__).resolve().parent
 sdk = Path(sys.argv[1]).resolve()
 with tempfile.TemporaryDirectory(prefix="appearance-tests-") as name:
     work = Path(name)
-    for header in ("rv_api.h", "rv_libc.h", "rv_ui.h", "rv_theme.h", "rv_sites.h", "osos-2.0.5.h"):
+    headers = (
+        "rv_api.h",
+        "rv_libc.h",
+        "rv_ui.h",
+        "rv_theme.h",
+        "rv_sites.h",
+        "rv_media.h",
+        "osos-2.0.5.h",
+    )
+    for header in headers:
         (work / header).write_text((sdk / header).read_text())
     executable = work / "contracts"
+    classic = root.parent / "build" / "classic.rvt"
+    if not classic.is_file():
+        sys.exit(f"{classic} is missing: build the extension first")
     subprocess.run(
         [
             "cc",
@@ -41,6 +53,7 @@ with tempfile.TemporaryDirectory(prefix="appearance-tests-") as name:
             str(root.parents[1] / "shared"),
             "-I",
             str(root.parents[2] / "themes" / "rvt" / "data"),
+            f'-DCLASSIC_RVT="{classic}"',
             str(root / "contracts.c"),
             "-o",
             str(executable),

@@ -14,7 +14,6 @@
 #include "rv_ui.h"
 #include "shared.h"
 
-static const struct rv_api *api;
 static rv_extension_handle self;
 
 enum { DEPTH_BAND, DEPTH_PARAMETER, DEPTH_EDIT, DEPTHS };
@@ -51,8 +50,8 @@ static struct {
     struct rv_editor input;
     int band, parameter, response, dirty;
     int16_t curve[RESPONSE_POINTS];
-    /* The response from +extent at the top to -extent at the bottom, tenths
-     * of a decibel, doubled until the curve fits. */
+    /* The response from +extent at the top to -extent at the bottom,
+     * hundredths of a decibel, doubled until the curve fits. */
     struct rv_plot plot;
     unsigned int precut;
 } editor;
@@ -105,7 +104,7 @@ static const char *label(int parameter, unsigned int choice, char out[LABEL_BYTE
 
 static void compute_response(const struct rv_context *ctx)
 {
-    int extent = 60;
+    int extent = 600;
     editor.precut = link(ctx)->response(editor.curve, RESPONSE_POINTS);
     for (unsigned int i = 0; i < RESPONSE_POINTS; i++)
         while (editor.curve[i] < -extent || editor.curve[i] > extent)
@@ -133,14 +132,14 @@ static void draw_response(const struct rv_context *ctx, const struct rv_canvas *
     }
     label(PARAM_PRECUT, precut, value);
     int right = c->width - 8;
-    int value_width = c->gfx->measure(RV_FONT_TEXT, value);
-    int title_width = c->gfx->measure(RV_FONT_TEXT, title);
+    int value_width = rv_gfx_measure(RV_FONT_TEXT, value);
+    int title_width = rv_gfx_measure(RV_FONT_TEXT, title);
     rv_canvas_text(c, right - value_width - 6 - title_width, 3, title_width, 24, title,
-                   0, RV_ALIGN_LEFT, RV_CANVAS_MUTED);
+                   0, RV_ALIGN_LEFT, RV_CANVAS_PARAGRAPH);
     rv_canvas_text(c, right - value_width, 3, value_width, 24, value, 0, RV_ALIGN_RIGHT,
                    RV_CANVAS_TEXT);
-    rv_format(high, sizeof high, "+%u", (unsigned int)editor.plot.top_value / 10);
-    rv_format(low, sizeof low, "-%u", (unsigned int)editor.plot.top_value / 10);
+    rv_format(high, sizeof high, "+%u", (unsigned int)editor.plot.top_value / 100);
+    rv_format(low, sizeof low, "-%u", (unsigned int)editor.plot.top_value / 100);
     rv_plot_ticks(c, &editor.plot, tick_labels, 4, TICK_TOP, TICK_HEIGHT);
     rv_plot_grid(c, &editor.plot, scale, 3);
     rv_canvas_rect(c, editor.plot.left, RESPONSE_ZERO, RESPONSE_POINTS, 1,
@@ -150,17 +149,17 @@ static void draw_response(const struct rv_context *ctx, const struct rv_canvas *
 
 static void draw_bands(const struct rv_context *ctx, const struct rv_canvas *c)
 {
-    rv_canvas_rect(c, BAND_LEFT, BAND_TOP, BAND_WIDTH * EQ_BANDS, 1, RV_CANVAS_GRID);
-    rv_canvas_rect(c, BAND_LEFT, BAND_BOTTOM, BAND_WIDTH * EQ_BANDS, 1, RV_CANVAS_GRID);
+    rv_canvas_rect(c, BAND_LEFT, BAND_TOP, BAND_WIDTH * EQ_BANDS, 1, RV_CANVAS_FILL);
+    rv_canvas_rect(c, BAND_LEFT, BAND_BOTTOM, BAND_WIDTH * EQ_BANDS, 1, RV_CANVAS_FILL);
     rv_canvas_rect(c, BAND_LEFT + 2 + editor.band * BAND_WIDTH, 4, BAND_WIDTH - 4,
-                   INLINE_TOP - 7, RV_CANVAS_SELECTION);
+                   INLINE_TOP - 7, RV_CANVAS_ACCENT_WASH);
     rv_canvas_rect(c, BAND_LEFT, BAND_ZERO, BAND_WIDTH * EQ_BANDS, 1, RV_CANVAS_ZERO);
     rv_canvas_text(c, 2, BAND_TOP - 9, 34, 18, "+12", 0, RV_ALIGN_CENTER,
-                   RV_CANVAS_MUTED);
+                   RV_CANVAS_PARAGRAPH);
     rv_canvas_text(c, 2, BAND_ZERO - 9, 34, 18, "0", 0, RV_ALIGN_CENTER,
-                   RV_CANVAS_MUTED);
+                   RV_CANVAS_PARAGRAPH);
     rv_canvas_text(c, 2, BAND_BOTTOM - 9, 34, 18, "-12", 0, RV_ALIGN_CENTER,
-                   RV_CANVAS_MUTED);
+                   RV_CANVAS_PARAGRAPH);
     for (int band = 0; band < EQ_BANDS; band++) {
         char frequency[LABEL_BYTES];
         int x = BAND_LEFT + BAND_WIDTH / 2 + band * BAND_WIDTH;
@@ -168,10 +167,10 @@ static void draw_bands(const struct rv_context *ctx, const struct rv_canvas *c)
                                 (BAND_BOTTOM - BAND_ZERO) / 120;
         int selected = band == editor.band;
         int off = choice(ctx, band, PARAM_TYPE) == EQ_OFF;
-        uint8_t color = off        ? RV_CANVAS_BORDER
+        uint8_t color = off        ? RV_CANVAS_SEPARATOR
                         : selected ? RV_CANVAS_ACCENT
-                                   : RV_CANVAS_INACTIVE;
-        rv_canvas_rect(c, x - 8, BAND_TOP, 16, BAND_BOTTOM - BAND_TOP, RV_CANVAS_TRACK);
+                                   : RV_CANVAS_DIM;
+        rv_canvas_rect(c, x - 8, BAND_TOP, 16, BAND_BOTTOM - BAND_TOP, RV_CANVAS_FILL);
         rv_canvas_rect(c, x - 16, BAND_ZERO, 32, 1, RV_CANVAS_ZERO);
         int top = y < BAND_ZERO ? y : BAND_ZERO;
         int height = y < BAND_ZERO ? BAND_ZERO - y : y - BAND_ZERO;
@@ -182,7 +181,7 @@ static void draw_bands(const struct rv_context *ctx, const struct rv_canvas *c)
             c, x - 25, INLINE_TOP - 25, 50, 22,
             off ? "Off"
                 : label(PARAM_FREQUENCY, choice(ctx, band, PARAM_FREQUENCY), frequency),
-            0, RV_ALIGN_CENTER, selected ? RV_CANVAS_ACCENT : RV_CANVAS_MUTED);
+            0, RV_ALIGN_CENTER, selected ? RV_CANVAS_ACCENT : RV_CANVAS_PARAGRAPH);
     }
 }
 
@@ -206,11 +205,10 @@ static void draw_parameters(const struct rv_context *ctx, const struct rv_canvas
                     PARAM_COUNT - INLINE_COUNT);
 }
 
-static void draw(const struct rv_context *ctx, const struct rv_gfx *g, int width,
-                 int height)
+static void draw(const struct rv_context *ctx, int width, int height)
 {
     struct rv_canvas c;
-    rv_canvas_begin(&c, g, width, height);
+    rv_canvas_begin(&c, width, height);
     if (editor.response) {
         draw_response(ctx, &c);
         return;
@@ -286,7 +284,7 @@ static int input(const struct rv_context *ctx, const struct rv_input *input)
             break;
         }
     }
-    api->ui_invalidate(self);
+    rv_ui_invalidate(self, NULL);
     return 1;
 }
 
@@ -313,10 +311,8 @@ static const struct rv_descriptor module = {
     RV_SCREENS(screens),
 };
 
-const struct rv_descriptor *rv_module_entry(const struct rv_api *core,
-                                            rv_extension_handle handle)
+const struct rv_descriptor *rv_module_entry(rv_extension_handle handle)
 {
-    api = core;
     self = handle;
     return &module;
 }

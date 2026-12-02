@@ -15,6 +15,8 @@
 #include <stddef.h>
 
 const char *const night_shift_labels[3] = {"Auto", "On", "Off"};
+const char *const night_shift_captions[3] = {"Sunset to Sunrise", "Warm Colors",
+                                             "Neutral Colors"};
 
 /* Per-channel gain /256 at full warmth: about the middle of iOS's range. */
 static const uint16_t warm_gain[3] = {256, 216, 150};
@@ -29,7 +31,7 @@ static void load(unsigned next)
 {
     if (next == strength)
         return;
-    if (!tables && !(tables = api->alloc(self, 3 * DisplayGamma_Entries * 4)))
+    if (!tables && !(tables = rv_alloc(self, 3 * DisplayGamma_Entries * 4)))
         return;
     for (int channel = 0; channel < 3; channel++) {
         uint32_t gain = WARMEST - (WARMEST - warm_gain[channel]) * next / WARMEST;
@@ -41,7 +43,7 @@ static void load(unsigned next)
                                tables + 2 * DisplayGamma_Entries);
     strength = next;
     if (!next) {
-        api->free(self, tables);
+        rv_free(self, tables);
         tables = NULL;
     }
 }
@@ -93,9 +95,7 @@ void night_shift_stop(void)
 
 const char *night_shift_caption(void)
 {
-    if (mode == NIGHT_SHIFT_AUTO)
-        return schedule_caption();
-    return mode == NIGHT_SHIFT_ON ? "Warm colors" : "Standard colors";
+    return mode == NIGHT_SHIFT_AUTO ? schedule_caption() : night_shift_captions[mode];
 }
 
 uint32_t night_shift_init_gamma(uint32_t red, uint32_t green, uint32_t blue,
@@ -106,5 +106,5 @@ uint32_t night_shift_init_gamma(uint32_t red, uint32_t green, uint32_t blue,
         green = (uint32_t)(tables + DisplayGamma_Entries);
         blue = (uint32_t)(tables + 2 * DisplayGamma_Entries);
     }
-    return api->hook_next(next, red, green, blue, 0, 0, 0);
+    return rv_hook_next(next, red, green, blue, 0, 0, 0);
 }

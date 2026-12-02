@@ -27,8 +27,8 @@ static int style_valid(const uint8_t *style, uint32_t catalog_count)
         if (p[i * 4 + 3] != 255)
             return 0;
     if (le32(style + RVT_STYLE_FLAGS) &
-        ~(uint32_t)(RVT_FLAG_FLAT_SELECTION | RVT_FLAG_MENU_COVERS_OFF |
-                    RVT_FLAG_FLAT_NOW_PLAYING | RVT_FLAG_FLAT_ICONS))
+        ~(uint32_t)(RVT_FLAG_MENU_COVERS_OFF | RVT_FLAG_FLAT_NOW_PLAYING |
+                    RVT_FLAG_FLAT_ICONS))
         return 0;
     p = style + RVT_STYLE_PALETTES;
     for (unsigned i = 0; i < RVT_ACCENTS * RVT_ACCENT_SLOTS; i++)
@@ -39,8 +39,8 @@ static int style_valid(const uint8_t *style, uint32_t catalog_count)
         unsigned coverage = p[i] & (RVT_TINT_DARKNESS | RVT_TINT_SOLID);
         unsigned tint = p[i] & ~coverage;
         if (coverage == (RVT_TINT_DARKNESS | RVT_TINT_SOLID) ||
-            tint >= RVT_TINT_ROLE + RVT_ROLES || (coverage && tint == RVT_TINT_NONE) ||
-            (p[i] && i >= catalog_count))
+            tint >= RVT_TINT_ROLE + RVT_TINT_ROLES ||
+            (coverage && tint == RVT_TINT_NONE) || (p[i] && i >= catalog_count))
             return 0;
     }
     return 1;
@@ -63,9 +63,9 @@ int pack_open(struct rv_file *file, uint32_t header_crc, const struct pack_place
     uint8_t pack_header[RVT_PACK_HEADER_BYTES];
     uint32_t crc;
     memset(pack, 0, sizeof *pack);
-    if (api->file_seek(self, file, RVT_HEADER_CRC) != RV_OK ||
+    if (rv_file_seek(self, file, RVT_HEADER_CRC) != RV_OK ||
         !read_exact(file, &crc, sizeof crc) || crc != header_crc ||
-        api->file_seek(self, file, place->offset) != RV_OK ||
+        rv_file_seek(self, file, place->offset) != RV_OK ||
         !read_exact(file, pack_header, sizeof pack_header))
         return 0;
     pack->body = place->offset + RVT_PACK_HEADER_BYTES;
@@ -160,7 +160,7 @@ static int bitmap_size_valid(uint32_t kind, uint32_t stored, uint32_t decoded)
 static int tint_word_valid(uint32_t tint)
 {
     return tint == RVT_TINT_NONE ||
-           (tint >= RVT_TINT_ROLE && tint < RVT_TINT_ROLE + RVT_ROLES);
+           (tint >= RVT_TINT_ROLE && tint < RVT_TINT_ROLE + RVT_TINT_ROLES);
 }
 
 /* Bytes the switch leaves in the file, read for the checksum only. */
@@ -262,7 +262,7 @@ int pack_apply(struct pack *pack, uint32_t *written, const uint32_t *current)
             pending[asset / 32] &= ~(1u << (asset % 32));
         } else {
             if (bit_test(pending, asset) ||
-                (!scratch && !(scratch = api->alloc(self, RVT_SCRATCH_BYTES))))
+                (!scratch && !(scratch = rv_alloc(self, RVT_SCRATCH_BYTES))))
                 goto done;
             uint8_t *table = (uint8_t *)payload;
             uint32_t pairs = 0;
@@ -351,6 +351,6 @@ int pack_apply(struct pack *pack, uint32_t *written, const uint32_t *current)
     ok = 1;
 done:
     if (scratch)
-        api->free(self, scratch);
+        rv_free(self, scratch);
     return ok;
 }

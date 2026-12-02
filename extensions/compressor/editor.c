@@ -11,7 +11,6 @@
 #include "rv_ui.h"
 #include "shared.h"
 
-static const struct rv_api *api;
 static rv_extension_handle self;
 
 enum { DEPTH_PARAMETER, DEPTH_EDIT, DEPTHS };
@@ -57,7 +56,7 @@ static struct {
 
 static int value(int parameter)
 {
-    return rv_clamp(api->setting_get_int(self, keys[parameter]), 0,
+    return rv_clamp(rv_setting_get_int(self, keys[parameter]), 0,
                     counts[parameter] - 1);
 }
 
@@ -118,23 +117,17 @@ static int column_in(unsigned int i)
            (int)((i * PLOT_RANGE + (PLOT_POINTS - 1) / 2) / (PLOT_POINTS - 1));
 }
 
-/* A curve of `thickness` pixels, a column per point stretched to meet the one
- * before, as rv_plot_curve draws, but from the level of each column as it
- * goes: `compressed` draws the output level, otherwise the input unchanged. */
+/* A curve of `thickness` pixels through the level of each column:
+ * `compressed` draws the output level, otherwise the input unchanged. */
 static void draw_curve(const struct rv_canvas *c, int compressed, int thickness,
                        uint8_t color)
 {
-    int previous = -1;
+    int16_t values[PLOT_POINTS];
     for (unsigned int i = 0; i < PLOT_POINTS; i++) {
         int in = column_in(i);
-        int y = rv_plot_y(&plot, compressed ? output_tenths(in) : in);
-        if (previous < 0)
-            previous = y;
-        int top = y < previous ? y : previous;
-        int bottom = y > previous ? y : previous;
-        rv_canvas_rect(c, plot.left + (int)i, top, 1, bottom - top + thickness, color);
-        previous = y;
+        values[i] = (int16_t)(compressed ? output_tenths(in) : in);
     }
+    rv_plot_curve(c, &plot, values, thickness, color);
 }
 
 static void draw_plot(const struct rv_canvas *c)
@@ -143,8 +136,8 @@ static void draw_plot(const struct rv_canvas *c)
     static const char *const ticks[] = {"-36", "-24", "-12", "0 dB"};
     /* Off plays the input unchanged, so that line takes the accent. */
     const struct rv_canvas_legend legend[] = {
-        {"Unchanged", editor.on ? RV_CANVAS_INACTIVE : RV_CANVAS_ACCENT},
-        {"Compressed", editor.on ? RV_CANVAS_ACCENT : RV_CANVAS_INACTIVE},
+        {"Unchanged", editor.on ? RV_CANVAS_DIM : RV_CANVAS_ACCENT},
+        {"Compressed", editor.on ? RV_CANVAS_ACCENT : RV_CANVAS_DIM},
     };
     rv_plot_ticks(c, &plot, ticks, 4, TICK_TOP, TICK_HEIGHT);
     rv_plot_grid(c, &plot, scale, 4);
@@ -154,8 +147,8 @@ static void draw_plot(const struct rv_canvas *c)
         return;
     }
     rv_canvas_rect(c, plot_x(editor.in[1]), plot.top, 1, plot.bottom - plot.top + 1,
-                   RV_CANVAS_BORDER);
-    draw_curve(c, 0, 1, RV_CANVAS_INACTIVE);
+                   RV_CANVAS_SEPARATOR);
+    draw_curve(c, 0, 1, RV_CANVAS_DIM);
     draw_curve(c, 1, 2, RV_CANVAS_ACCENT);
 }
 
@@ -188,12 +181,11 @@ static void draw_parameters(const struct rv_canvas *c)
     }
 }
 
-static void draw(const struct rv_context *ctx, const struct rv_gfx *g, int width,
-                 int height)
+static void draw(const struct rv_context *ctx, int width, int height)
 {
     struct rv_canvas c;
     (void)ctx;
-    rv_canvas_begin(&c, g, width, height);
+    rv_canvas_begin(&c, width, height);
     draw_plot(&c);
     draw_parameters(&c);
 }
@@ -209,7 +201,7 @@ static void wheel(int delta)
     if (next == previous)
         return;
     /* Main republishes from setting_changed, so the change plays at once. */
-    api->setting_set_int(self, keys[editor.parameter], next);
+    rv_setting_set_int(self, keys[editor.parameter], next);
     compute_points();
 }
 
@@ -219,7 +211,7 @@ static void reset(void)
     if (value(editor.parameter) == defaults[editor.parameter])
         return;
     /* Main republishes from setting_changed, so the change plays at once. */
-    api->setting_set_int(self, keys[editor.parameter], defaults[editor.parameter]);
+    rv_setting_set_int(self, keys[editor.parameter], defaults[editor.parameter]);
     compute_points();
 }
 
@@ -240,7 +232,7 @@ static int input(const struct rv_context *ctx, const struct rv_input *input)
     default:
         break;
     }
-    api->ui_invalidate(self);
+    rv_ui_invalidate(self, NULL);
     return 1;
 }
 
@@ -262,10 +254,8 @@ static const struct rv_descriptor module = {
     RV_SCREENS(screens),
 };
 
-const struct rv_descriptor *rv_module_entry(const struct rv_api *core,
-                                            rv_extension_handle handle)
+const struct rv_descriptor *rv_module_entry(rv_extension_handle handle)
 {
-    api = core;
     self = handle;
     return &module;
 }

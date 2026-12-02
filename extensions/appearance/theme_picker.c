@@ -7,6 +7,7 @@
 #include "theme_picker.h"
 #include "ext.h"
 #include "look.h"
+#include "menu_covers.h"
 #include "rv_libc.h"
 #include "theme.h"
 #include <stddef.h>
@@ -56,7 +57,7 @@ static void scan(void)
         return;
     if (capacity > THEMES)
         capacity = THEMES;
-    entries = api->alloc(self, capacity * sizeof *entries);
+    entries = rv_alloc(self, capacity * sizeof *entries);
     if (!entries) {
         problem = "Not enough memory";
         return;
@@ -70,7 +71,7 @@ void theme_picker_closed(const struct rv_context *ctx)
 {
     (void)ctx;
     if (entries)
-        api->free(self, entries);
+        rv_free(self, entries);
     entries = NULL;
     problem = NULL;
     count = overflow = scanned = 0;
@@ -106,6 +107,7 @@ int theme_picker_select(const struct rv_context *ctx, uint32_t index)
     if (index > count)
         return 0;
     look_select(index ? entries[index - 1].id : "");
+    menu_covers_follow(FOLLOW_LOOK);
     return 0;
 }
 
