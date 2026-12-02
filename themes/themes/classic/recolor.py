@@ -49,13 +49,16 @@ CHROMA = 24  # below this a colour counts as grey; the extension's accent tint a
 NEUTRAL = 2  # at most this much cast: the battery outline, not its blue-cast body
 CAST = 64  # greys with a colour cast still count as grey; saturated dots pass
 ALL = 256  # every colour, whatever its chroma
-# The status bar battery needs two curves, told apart by colour cast: its
+# The status bar battery has three treatments, told apart by colour cast. Its
 # neutral-grey outline and nub go brighter than the stock #63 so the frame
-# shows on the dark bar, its blue-cast empty body goes dark, and the
-# translucent white reflection under it is dropped.
+# shows on the dark bar. Its blue-cast empty body goes dark. The translucent
+# white reflection under it is dropped. The coloured charge fill keeps its hue
+# and scales each channel by BATTERY_FILL, which darkens its highlights most.
+# The stock charge and plug glyphs draw on the darkened fill.
 BATTERY = object()
 BATTERY_OUTLINE = ((0x60, 0x6A), (0xC8, 0x90))
 BATTERY_BODY = ((0x54, 0x26), (0xA4, 0x50))
+BATTERY_FILL = ((0x60, 0.9), (0xFF, 0.7))  # (stock luma, channel scale)
 
 RULES = {
     "Lozenge_Left_White_Image": (SURFACE, CHROMA),
@@ -84,8 +87,6 @@ RULES = {
     "Settings_About_Capacity_LeftCap_Image": (WELL, CHROMA),
     "Settings_About_Capacity_RightCap_Image": (WELL, CHROMA),
     **{f"StatusBarWhite_Battery_Image_{i}": (BATTERY, CHROMA) for i in range(23)},
-    "StatusBarWhite_Battery_Image_Charge": (GLYPH, CHROMA),
-    "StatusBarWhite_Battery_Image_Plug": (GLYPH, CHROMA),
     "Media_VideoStatusIcon_Image": (GLYPH, CHROMA),
     "Podcasts_video_solo_Image": (GLYPH, CHROMA),
     "Media_Genius_Refresh_Image": (GLYPH, CHROMA),
@@ -100,27 +101,37 @@ RULES = {
 }
 
 
-def gray(curve, level: int) -> int:
+def line(curve, level: int) -> float:
     (x0, y0), (x1, y1) = curve
     value = y0 + (level - x0) * (y1 - y0) / (x1 - x0)
-    return round(min(max(value, min(y0, y1)), max(y0, y1)))
+    return min(max(value, min(y0, y1)), max(y0, y1))
+
+
+def gray(curve, level: int) -> int:
+    return round(line(curve, level))
 
 
 def target(color: bytes, curve, chroma: int, rgb565: bool) -> bytes | None:
     """The replacement for one stock colour, or None to leave it alone."""
     red, green, blue, alpha = color
     cast = max(red, green, blue) - min(red, green, blue)
-    if alpha == 0 or cast >= chroma:
+    if alpha == 0:
         return None
     luma = derive.luma(red, green, blue)
-    if curve is BATTERY:
-        if alpha < 255 and luma > 0xC0:
-            return bytes(4)
-        curve = BATTERY_OUTLINE if cast <= NEUTRAL else BATTERY_BODY
-    elif curve is TRACK and alpha < 255:
-        curve = TRACK_REFLECTION
-    level = gray(curve, luma)
-    out = bytes((level, level, level, alpha))
+    if curve is BATTERY and cast >= chroma:
+        scale = line(BATTERY_FILL, luma)
+        out = bytes((*(round(c * scale) for c in (red, green, blue)), alpha))
+    elif cast >= chroma:
+        return None
+    else:
+        if curve is BATTERY:
+            if alpha < 255 and luma > 0xC0:
+                return bytes(4)
+            curve = BATTERY_OUTLINE if cast <= NEUTRAL else BATTERY_BODY
+        elif curve is TRACK and alpha < 255:
+            curve = TRACK_REFLECTION
+        level = gray(curve, luma)
+        out = bytes((level, level, level, alpha))
     if rgb565:
         out = firmware.quantize_565(out)
     return None if out == color else out
