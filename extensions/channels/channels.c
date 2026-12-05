@@ -24,7 +24,7 @@
  * times the pair fits int32 and the output cannot leave S16: Thumb multiplies
  * suffice. */
 
-#include "channels.h"
+#include "shared.h"
 #include "rv_audio.h"
 
 static struct channels_set next;
@@ -64,8 +64,13 @@ static void take(void)
 {
     fading = playing;
     rv_handoff_take(&handoff, &playing.set, &next, sizeof playing.set);
-    if (playing.set.mode == CHANNELS_CUSTOM)
-        channels_coefficients(5u * playing.set.width, &playing.gain, &playing.cross);
+    if (playing.set.mode == CHANNELS_CUSTOM) {
+        unsigned int width = width_percent(playing.set.width);
+        if (width == 100)
+            playing.set.mode = CHANNELS_STEREO;
+        else
+            channels_coefficients(width, &playing.gain, &playing.cross);
+    }
     rv_fade_start(&fade, 0);
 }
 

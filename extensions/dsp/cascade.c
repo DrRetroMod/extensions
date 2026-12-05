@@ -23,6 +23,20 @@ void dsp_cascade_rest(struct dsp_stage *stages, unsigned int count)
 
 /* Direct form I. The 24 bits each output drops go into the next one (first-order
  * error feedback), so low-frequency poles do not amplify the rounding noise. */
+#ifdef DSP_ARM_CASCADE
+void dsp_cascade_channel(struct dsp_stage *stage, int32_t *samples, uint32_t frames,
+                         unsigned int channel);
+
+_Static_assert(offsetof(struct dsp_stage, history) == 20 &&
+                   offsetof(struct dsp_stage, error) == 52,
+               "ARM cascade state layout");
+
+static void run(struct dsp_stage *stage, int32_t *samples, unsigned int frames)
+{
+    dsp_cascade_channel(stage, samples, frames, 0);
+    dsp_cascade_channel(stage, samples + 1, frames, 1);
+}
+#else
 static void run(struct dsp_stage *stage, int32_t *samples, unsigned int frames)
 {
     const int32_t b0 = stage->b0, b1 = stage->b1, b2 = stage->b2, a1 = stage->a1,
@@ -56,10 +70,13 @@ static void run(struct dsp_stage *stage, int32_t *samples, unsigned int frames)
         stage->error[channel] = e;
     }
 }
+#endif
 
 void dsp_cascade_run(struct dsp_stage *stages, unsigned int count, const int16_t *in,
                      int32_t *out, uint32_t frames)
 {
+    if (!frames)
+        return;
     for (unsigned int i = 0; i < frames * 2; i++)
         out[i] = (int32_t)in[i] * 512;
     for (unsigned int i = 0; i < count; i++)

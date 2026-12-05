@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 
-/* The limiter and the fade behind it. Thumb: the per-sample work is 32-bit. */
+/* The limiter and the fade behind it. */
 
 #include "dsp.h"
 
@@ -9,8 +9,8 @@ static int32_t wide[DSP_LIMITER_CHUNK_FRAMES * 2],
     previous[DSP_LIMITER_CHUNK_FRAMES * 2];
 static int16_t limited[DSP_LIMITER_CHUNK_FRAMES * 2];
 
-void dsp_limiter_run(struct dsp_limiter *limiter, const int32_t *in, int16_t *out,
-                     uint32_t frames)
+static void limit_peaks(struct dsp_limiter *limiter, const int32_t *in, int16_t *out,
+                        uint32_t frames)
 {
     int32_t cut = limiter->cut, target = limiter->target, slope = limiter->slope;
     uint32_t hold = limiter->hold, index = limiter->index;
@@ -48,10 +48,10 @@ void dsp_limiter_run(struct dsp_limiter *limiter, const int32_t *in, int16_t *ou
         }
 
         int32_t *delayed = limiter->delay[index];
+        index = (index + 1) & (DSP_LIMITER_FRAMES - 1);
         int32_t delayed_left = delayed[0], delayed_right = delayed[1];
         delayed[0] = left;
         delayed[1] = right;
-        index = (index + 1) & (DSP_LIMITER_FRAMES - 1);
         if (cut) {
             int32_t gain = (DSP_LIMITER_UNITY - cut) >> 18;
             delayed_left = (delayed_left * gain + (1 << 11)) >> 12;
@@ -65,6 +65,33 @@ void dsp_limiter_run(struct dsp_limiter *limiter, const int32_t *in, int16_t *ou
     limiter->slope = slope;
     limiter->hold = hold;
     limiter->index = index;
+}
+
+void dsp_limiter_run(struct dsp_limiter *limiter, const int32_t *in, int16_t *out,
+                     uint32_t frames)
+{
+    if (!limiter->cut && !limiter->hold) {
+        /* After release the delay contains only samples that fit in S16. */
+        uint32_t index = limiter->index;
+        while (frames) {
+            uint32_t left = (uint32_t)in[0] + 32767u;
+            uint32_t right = (uint32_t)in[1] + 32767u;
+            if ((left | right) >= 65535u)
+                break;
+            int32_t *delayed = limiter->delay[index];
+            out[0] = (int16_t)delayed[0];
+            out[1] = (int16_t)delayed[1];
+            delayed[0] = in[0];
+            delayed[1] = in[1];
+            index = (index + 1) & (DSP_LIMITER_FRAMES - 1);
+            in += 2;
+            out += 2;
+            frames--;
+        }
+        limiter->index = index;
+    }
+    if (frames)
+        limit_peaks(limiter, in, out, frames);
 }
 
 static inline int32_t rv_fade_weight(const struct rv_fade *fade)
