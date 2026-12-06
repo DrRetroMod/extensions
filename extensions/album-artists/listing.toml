@@ -4,8 +4,8 @@ icon = "assets/settings-album-artists.png"
 
 [[screenshots]]
 file = "screenshots/list.png"
-alt = "The Album Artists list: All Albums, then the album artists of the library."
+alt = "The Album Artists list with Skrillex selected."
 
 [[screenshots]]
 file = "screenshots/albums.png"
-alt = "An album artist's albums with their artwork and song counts."
+alt = "Daft Punk's Discovery and Random Access Memories albums with their artwork and song counts."
