@@ -19,9 +19,9 @@ static struct grid_link link;
 
 static void release(void)
 {
-    if (link.reference)
-        LibraryModelRef_Release(&link.reference);
-    link.reference = NULL;
+    if (link.pending_reference)
+        LibraryModelRef_Release(&link.pending_reference);
+    link.pending_reference = NULL;
 }
 
 static void open_grid(const struct rv_context *ctx)
@@ -33,16 +33,15 @@ static void open_grid(const struct rv_context *ctx)
     if (!MainMediaMenu_ConfigureLibraryBrowser(
             menu, MediaKind_Music, 0, 1, LibraryGrouping_Albums, LibrarySort_Artist, 0))
         return;
-    release();
     void *model = LibraryBrowser_Create(0);
     if (!model)
         return;
-    LibraryModelRef_Init(&link.reference, model, 0);
+    LibraryModelRef_Init(&link.pending_reference, model, 0);
     if (link.selected >= grid_album_count(model))
         link.selected = link.top = 0;
     link.top = grid_top_row(link.top, link.selected);
-    if (rv_ui_push(self, "grid", &link) != RV_OK)
-        release();
+    rv_ui_push(self, "grid", &link);
+    release();
 }
 
 static const struct rv_menu_entry entries[] = {
