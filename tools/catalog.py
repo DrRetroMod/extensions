@@ -6,7 +6,9 @@ import json
 import os
 import re
 import struct
+import subprocess
 import sys
+import tempfile
 import tomllib
 from functools import cache, partial
 from pathlib import Path
@@ -18,6 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(
     0, str(Path(os.environ.get("SDK", ROOT.parent / "osos-lab/rvx-sdk")).resolve())
 )
+import catalog_package
 import manifest
 import rvx
 
@@ -177,23 +180,54 @@ def required_text(value, name):
     return value
 
 
+def package_metadata(document, package):
+    if len(package) < rvx.HEADER.size + 8:
+        raise ValueError("short package manifest")
+    magic, version = struct.unpack_from("<II", package, rvx.HEADER.size)
+    if magic != manifest.MAGIC or version not in (4, 5):
+        raise ValueError(
+            f"unsupported package manifest: {magic:08x}, version {version}"
+        )
+    if version == manifest.VERSION:
+        return catalog_package.verify(tomllib.loads(document.decode()), package)
+
+    sdk = Path(os.environ.get("SDK_V4", ROOT / ".sdk-v4/rvx-sdk")).resolve()
+    if not (sdk / "manifest.py").is_file():
+        raise ValueError(
+            "manifest v4 validation needs SDK_V4 pointing to the v0.5.1 rvx-sdk"
+        )
+    # SDK modules use the same import names, so keep the older SDK in its own process.
+    with tempfile.TemporaryDirectory() as temporary:
+        folder = Path(temporary)
+        manifest_path = folder / "manifest.toml"
+        package_path = folder / "extension.rvx"
+        manifest_path.write_bytes(document)
+        package_path.write_bytes(package)
+        result = subprocess.run(
+            [
+                sys.executable,
+                catalog_package.__file__,
+                str(manifest_path),
+                str(package_path),
+            ],
+            env=os.environ | {"SDK": str(sdk)},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    if result.returncode:
+        raise ValueError(result.stderr.strip())
+    return json.loads(result.stdout)
+
+
 def snapshot(identifier, source, version, read_file, package, release):
-    doc = tomllib.loads(read_file("manifest.toml").decode())
+    document = read_file("manifest.toml")
+    doc = tomllib.loads(document.decode())
     if doc["id"] != identifier or doc["version"] != version:
         raise ValueError("release tag, registered ID and manifest must agree")
     version_key(version)
-    compiled = manifest.compile_manifest(doc)
-    header, _ = rvx.unpack(package)
-    if (
-        header["manifest"] != len(compiled)
-        or package[rvx.HEADER.size : rvx.HEADER.size + len(compiled)] != compiled
-    ):
-        raise ValueError("package contains a different manifest")
-    if rvx.fnv1a(package[rvx.HEADER.size :]) != header["body_hash"]:
-        raise ValueError("package body checksum mismatch")
-    api = manifest.api_word(doc["api"])
-    if header["api"] >> 16 != api >> 16 or header["api"] < api:
-        raise ValueError("package and manifest API mismatch")
+    entry = package_metadata(document, package)
+    entry.setdefault("repository", f"https://github.com/{source['repo']}")
 
     listing = tomllib.loads(read_file("listing.toml").decode())
     allowed = {
@@ -229,12 +263,7 @@ def snapshot(identifier, source, version, read_file, package, release):
             raise ValueError(f"unsupported image dimensions: {filename}")
         return dict(asset(Path(filename).name, data), width=width, height=height)
 
-    entry = {field: doc[field] for field in manifest.TEXT_FIELDS}
     entry.update(
-        category=catalog_category(doc),
-        api=doc["api"],
-        requires=required_libraries(doc),
-        firmware_id=f"{header['firmware']:08x}",
         repo=source["repo"],
         source_path=source.get("path", ""),
         tag_prefix=source.get("tag_prefix", "v"),
