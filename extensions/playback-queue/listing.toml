@@ -8,7 +8,7 @@ alt = "Up Next listing the upcoming songs with their artists."
 
 [[screenshots]]
 file = "screenshots/item-menu.png"
-alt = "Holding Select on an Up Next item: Move to Top, Move Up, Remove, Browse Compilation, File Info and Clear Up Next."
+alt = "Holding Select on an Up Next item shows reorder, remove, browse, File Info and Clear Up Next actions."
 
 [[screenshots]]
 file = "screenshots/clear.png"

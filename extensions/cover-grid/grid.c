@@ -69,6 +69,7 @@ static rv_extension_handle self;
 
 static struct {
     struct grid_link *link;
+    void *reference; /* retained by this grid until its final draw and close */
     struct cover_slot *cache;
     void *session; /* Cover Flow's artwork session: its worker reads covers from disk */
     uint32_t clock;
@@ -78,8 +79,8 @@ static struct {
     uint16_t waiting; /* visible cells drawn with the placeholder for want of a cover */
     uint8_t placeholder_ready, drawn, poll_ticks;
     uint8_t covered, idle_ticks; /* an album's songs are above the grid */
-    struct rv_timer *late_timer, *scrollbar_timer, *marquee_timer, *idle_timer,
-        *poll_timer, *rise_timer;
+    struct rv_timer *start_timer, *late_timer, *scrollbar_timer, *marquee_timer,
+        *idle_timer, *poll_timer, *rise_timer;
     uint8_t rise; /* steps left: the caption sits rise / RISE_STEPS of its height low */
     uint32_t scrollbar_ms; /* since the last scroll */
     uint8_t scrollbar_alpha;
@@ -90,7 +91,7 @@ static struct {
 
 static void *model(void)
 {
-    return grid.link->reference ? LibraryModelRef_Get(&grid.link->reference) : NULL;
+    return grid.reference ? LibraryModelRef_Get(&grid.reference) : NULL;
 }
 
 static int count(void)
@@ -185,8 +186,10 @@ static const uintptr_t *const listener = listener_vtable;
  * current music query, centre on the first visible album (the window reaches
  * a few albums behind its centre and well past the visible rows ahead), then
  * start the worker. */
-static void start_session(void)
+static void start_session(void *arg)
 {
+    (void)arg;
+    grid.start_timer = NULL;
     void *block = rv_alloc(self, ArtworkSession_bytes);
     if (!block)
         return;
@@ -197,10 +200,12 @@ static void start_session(void)
     ArtworkSession_Center(grid.session, 1, grid.link->top * GRID_COLUMNS);
     ArtworkSession_Start(grid.session);
     poll_start();
+    rv_ui_invalidate(self, NULL);
 }
 
 static void release_session(void)
 {
+    stop_timer(&grid.start_timer);
     if (grid.session) {
         ArtworkSession_Stop(grid.session);
         ArtworkSession_Destroy(grid.session);
@@ -667,7 +672,6 @@ static void draw_caption(const struct rv_rect *clip, rv_color background)
 
 static void draw(const struct rv_context *ctx, int width, int height)
 {
-    (void)ctx;
     const struct rv_rect *clip = rv_gfx_clip();
     rv_color background = rv_gfx_color(RV_COLOR_BACKGROUND),
              text = rv_gfx_color(RV_COLOR_TEXT);
@@ -682,8 +686,6 @@ static void draw(const struct rv_context *ctx, int width, int height)
     if (!grid.cache &&
         (grid.cache = rv_alloc(self, (CACHE_SLOTS + 1) * sizeof *grid.cache)))
         empty_cache();
-    if (!grid.session)
-        start_session();
 
     draw_gaps(clip, background);
     int albums = count(), budget = SCALES_PER_DRAW;
@@ -733,6 +735,14 @@ static void draw(const struct rv_context *ctx, int width, int height)
     grid.late |= late;
     if (grid.late && !grid.late_timer)
         grid.late_timer = rv_timer_start(self, 1, 0, late_fired, NULL);
+
+    /* Paint placeholders before starting the artwork worker. A departing
+     * canvas can draw once more with its controller already cleared. */
+    if (albums && ctx->controller && !grid.session && !grid.start_timer) {
+        grid.start_timer = rv_timer_start(self, 1, 0, start_session, NULL);
+        if (!grid.start_timer)
+            start_session(NULL);
+    }
 }
 
 /* Input */
@@ -761,7 +771,7 @@ static void open_album(const struct rv_context *ctx)
     if (!screen)
         return;
     LibraryModelRef_Assign((uint8_t *)screen + MediaListController_model,
-                           &link->reference);
+                           &grid.reference);
     stop_timer(&grid.scrollbar_timer);
     stop_timer(&grid.marquee_timer);
     grid.drawn = 0;
@@ -820,6 +830,7 @@ static void opened(const struct rv_context *ctx)
 {
     memset(&grid, 0, sizeof grid);
     grid.link = ctx->arg;
+    LibraryModelRef_InitCopy(&grid.reference, &grid.link->pending_reference);
     grid.caption_width = -1;
     grid.rise = RISE_STEPS; /* below the screen until the grid settles */
     update_caption();
@@ -851,10 +862,9 @@ static void release_grid(void)
     stop_timer(&grid.rise_timer);
     release_session();
     release_cache();
-    if (grid.link && grid.link->reference)
-        LibraryModelRef_Release(&grid.link->reference);
-    if (grid.link)
-        grid.link->reference = NULL;
+    if (grid.reference)
+        LibraryModelRef_Release(&grid.reference);
+    grid.reference = NULL;
 }
 
 /* After the last draw of the slide-out. */

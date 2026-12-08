@@ -13,7 +13,7 @@
 #define KEY_IN_MAIN 2
 
 struct grid_link {
-    void *reference; /* LibraryModelRef on the shared music browser, NULL when none */
+    void *pending_reference; /* held by main until the screen push returns */
     int selected, top;
 };
 
